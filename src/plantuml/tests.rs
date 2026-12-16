@@ -19,6 +19,7 @@ fn parses_sample_and_round_trips() {
         preamble: Some(p.preamble),
         legend: Some(p.legend),
         title: p.title_text,
+        source: None,
     };
     let again = parse_plantuml(&generate_plantuml(&doc));
     assert_eq!(again.shapes.len(), doc.shapes.len());
@@ -82,4 +83,61 @@ fn notes_attach_and_positions_round_trip() {
         .unwrap();
     assert_eq!(n.note_of.as_deref(), Some(r.id.as_str()));
     assert_eq!(n.label, "hello");
+}
+
+#[test]
+fn class_bodies_and_member_lines() {
+    let d = parse_plantuml(
+        "@startuml\nclass User {\n  +name: String\n  --\n  +login(): bool\n}\nabstract class Base {\n  #id: int\n}\nUser : -age: int\nUser --|> Base\n@enduml",
+    );
+    assert!(d.skipped.is_empty(), "{:?}", d.skipped);
+    let user = d.shapes.iter().find(|s| s.label == "User").unwrap();
+    assert_eq!(
+        user.members,
+        ["+name: String", "+login(): bool", "-age: int"]
+    );
+    let b = user.class_box();
+    assert_eq!((b.attrs.len(), b.ops.len()), (2, 1));
+    assert!(user.h >= b.min_h, "box grows to fit members");
+    let base = d.shapes.iter().find(|s| s.label == "Base").unwrap();
+    assert_eq!(base.members, ["#id: int"]);
+    assert_eq!(d.relations.len(), 1);
+}
+
+#[test]
+fn relation_multiplicities_round_trip() {
+    let d = parse_plantuml(
+        "@startuml\nclass A\nclass B\nclass \"Big C\" as C\nA \"1\" --> \"0..*\" B : owns\nB <-- \"*\" A\n\"Big C\" --> B\n@enduml",
+    );
+    assert!(d.skipped.is_empty(), "{:?}", d.skipped);
+    let r = &d.relations[0];
+    assert_eq!(
+        (
+            r.from_mult.as_deref(),
+            r.to_mult.as_deref(),
+            r.label.as_deref()
+        ),
+        (Some("1"), Some("0..*"), Some("owns"))
+    );
+    // Reversed arrow: the multiplicity stays with its end (A).
+    let r = &d.relations[1];
+    assert_eq!(
+        (r.from_mult.as_deref(), r.to_mult.as_deref()),
+        (Some("*"), None)
+    );
+    assert_eq!(
+        d.relations[2].from_mult, None,
+        "quoted names are not multiplicities"
+    );
+    let mut wb = crate::workbench::Workbench::new();
+    let doc = wb.project.active_mut();
+    doc.shapes = d.shapes.clone();
+    doc.relations = d.relations.clone();
+    let again = parse_plantuml(&generate_plantuml(wb.doc()));
+    let mults = |v: &[Relation]| {
+        v.iter()
+            .map(|r| (r.from_mult.clone(), r.to_mult.clone()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(mults(&again.relations), mults(&d.relations));
 }

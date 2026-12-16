@@ -7,6 +7,14 @@ use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
 use gpui_kit::*;
 
 impl OpenPlant {
+    fn members_text(&self, id: &str) -> String {
+        self.wb
+            .doc()
+            .shape(id)
+            .map(|s| s.members.join("\n"))
+            .unwrap_or_default()
+    }
+
     /// (Re)build property inputs when the selected node changes.
     pub fn ensure_prop_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let node = self.wb.selected_node.clone();
@@ -19,6 +27,7 @@ impl OpenPlant {
                 node: None,
                 fields: vec![],
                 doc: None,
+                members: None,
                 font_size: None,
                 _subs: vec![],
             };
@@ -38,6 +47,14 @@ impl OpenPlant {
                 let st = inp.read(cx);
                 if !st.focus_handle(cx).is_focused(window) && st.value() != name.as_str() {
                     inp.update(cx, |s, cx| s.set_value(name, window, cx));
+                }
+            }
+            // Same for members changed from the script or undo.
+            if let Some(inp) = self.prop.members.clone() {
+                let text = self.members_text(&id);
+                let st = inp.read(cx);
+                if !st.focus_handle(cx).is_focused(window) && st.value() != text.as_str() {
+                    inp.update(cx, |s, cx| s.set_value(text, window, cx));
                 }
             }
             return;
@@ -100,6 +117,35 @@ impl OpenPlant {
                 }
             }),
         );
+        let classy = self
+            .wb
+            .doc()
+            .shape(&id)
+            .is_some_and(|s| matches!(s.kind(), ShapeKind::Class | ShapeKind::Interface));
+        let members =
+            classy.then(|| {
+                let text = self.members_text(&id);
+                let inp = cx.new(|cx| {
+                    TextareaState::new(window, cx)
+                        .default_value(text)
+                        .placeholder("+name: String\n-id: int\n+save(): void")
+                });
+                let nid_ = id.clone();
+                subs.push(cx.subscribe_in(
+                    &inp,
+                    window,
+                    move |this, inp, ev: &InputEvent, _, cx| match ev {
+                        InputEvent::Focus => this.wb.checkpoint(),
+                        InputEvent::Change => {
+                            let v = inp.read(cx).value().to_string();
+                            this.wb.set_members(&nid_, &v);
+                            cx.notify();
+                        }
+                        _ => {}
+                    },
+                ));
+                inp
+            });
         let fs = self
             .wb
             .doc()
@@ -122,6 +168,7 @@ impl OpenPlant {
             node: Some(id),
             fields,
             doc: Some(doc),
+            members,
             font_size: Some(font_size),
             _subs: subs,
         };

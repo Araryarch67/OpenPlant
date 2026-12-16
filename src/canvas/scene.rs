@@ -18,6 +18,38 @@ pub struct Overlay {
     pub grid: bool,
     pub minimap: bool,
     pub editing: Option<String>,
+    /// PlantUML's own rendering of each shape (id -> raster), painted in
+    /// place of the built-in drawing (`app/raster.rs`).
+    pub sprites: std::collections::HashMap<String, std::sync::Arc<RenderImage>>,
+}
+
+/// A shape as PlantUML drew it, at the shape's current place and size.
+/// Falls back to the built-in drawing until its sprite exists.
+fn paint_node(s: &Shape, xf: &Xf, ov: &Overlay, selected: bool, window: &mut Window, cx: &mut App) {
+    let editing = ov.editing.as_deref() == Some(&s.id);
+    let Some(im) = ov.sprites.get(&s.id).filter(|_| !editing) else {
+        return paint_shape(s, xf, selected, editing, window, cx);
+    };
+    let d = crate::services::renderer::SPRITE_PAD * xf.k;
+    let b = Bounds::new(
+        point(px(xf.sx(s.x) - d), px(xf.sy(s.y) - d)),
+        size(px(s.w * xf.k + 2.0 * d), px(s.h * xf.k + 2.0 * d)),
+    );
+    let _ = window.paint_image(b, b, Corners::default(), im.clone(), 0, false);
+    if selected {
+        let r = Bounds::new(
+            point(px(xf.sx(s.x) - 2.0), px(xf.sy(s.y) - 2.0)),
+            size(px(s.w * xf.k + 4.0), px(s.h * xf.k + 4.0)),
+        );
+        window.paint_quad(quad(
+            r,
+            px(2.),
+            gpui_kit::transparent_black(),
+            px(1.5),
+            c(BLUE),
+            BorderStyle::Solid,
+        ));
+    }
 }
 
 pub fn paint_canvas(
@@ -50,23 +82,15 @@ pub fn paint_canvas(
     };
     ordered.sort_by_key(|s| depth(s));
     for s in &ordered {
-        paint_shape(
-            s,
-            xf,
-            ov.selected.contains(&s.id),
-            ov.editing.as_deref() == Some(&s.id),
-            window,
-            cx,
-        );
+        paint_node(s, xf, ov, ov.selected.contains(&s.id), window, cx);
     }
     for r in &doc.relations {
-        let (Some(a), Some(b)) = (doc.shape(&r.from), doc.shape(&r.to)) else {
+        let Some(route) = relation_route(doc, r) else {
             continue;
         };
         paint_relation(
             r,
-            a,
-            b,
+            &route,
             xf,
             ov.selected_rel.contains(&r.id),
             ov.editing.as_deref() == Some(&r.id),
@@ -92,7 +116,7 @@ pub fn paint_canvas(
     }
     for s in doc.shapes.iter().filter(|s| !is_container(doc, &s.id)) {
         let sel = ov.selected.contains(&s.id) || ov.pending_from.as_deref() == Some(&s.id);
-        paint_shape(s, xf, sel, ov.editing.as_deref() == Some(&s.id), window, cx);
+        paint_node(s, xf, ov, sel, window, cx);
     }
     if let (Some(title), Some((x0, y0, x1, _))) = (&doc.title, bbox(doc)) {
         let lines: Vec<&str> = title.split('\n').collect();
@@ -107,7 +131,7 @@ pub fn paint_canvas(
                 top + i as f32 * fs * 1.25,
                 fs,
                 c(0x111111),
-                "Liberation Sans",
+                "Space Grotesk",
                 true,
                 TAlign::Center,
             );
@@ -192,10 +216,9 @@ pub(crate) fn paint_selection(doc: &DiagramDoc, xf: &Xf, ov: &Overlay, window: &
         .iter()
         .filter(|r| ov.selected_rel.contains(&r.id))
     {
-        let (Some(a), Some(b)) = (doc.shape(&r.from), doc.shape(&r.to)) else {
+        let Some(route) = relation_route(doc, r) else {
             continue;
         };
-        let route = ortho_route(a, b);
         for (x, y) in [route.pts[0], *route.pts.last().unwrap()] {
             let bb = Bounds::new(
                 point(px(xf.sx(x) - 4.0), px(xf.sy(y) - 4.0)),

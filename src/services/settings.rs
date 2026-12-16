@@ -14,6 +14,8 @@ pub struct Settings {
     pub ai_key: String,
     pub ai_model: String,
     pub ai_local_model: String,
+    /// Path to `plantuml.jar`; empty = `PLANTUML_JAR` or the config folder.
+    pub plantuml_jar: String,
 }
 
 impl Default for Settings {
@@ -27,8 +29,21 @@ impl Default for Settings {
             ai_key: String::new(),
             ai_model: "gpt-4o-mini".into(),
             ai_local_model: String::new(),
+            plantuml_jar: String::new(),
         }
     }
+}
+
+/// `~/.config/openplant` (Windows: `%USERPROFILE%\.config\openplant`).
+pub fn config_dir() -> Option<PathBuf> {
+    let base = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .or_else(|| std::env::var_os("USERPROFILE"))
+                .map(|h| PathBuf::from(h).join(".config"))
+        })?;
+    Some(base.join("openplant"))
 }
 
 fn path() -> Option<PathBuf> {
@@ -36,10 +51,7 @@ fn path() -> Option<PathBuf> {
     if cfg!(test) {
         return None;
     }
-    let base = std::env::var_os("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
-    Some(base.join("openplant").join("settings.json"))
+    Some(config_dir()?.join("settings.json"))
 }
 
 impl Settings {

@@ -25,9 +25,22 @@ pub struct Field {
     pub key: &'static str,
 }
 
+pub(crate) const REL_KINDS: &[&str] = &[
+    "Association",
+    "Directed Association",
+    "Aggregation",
+    "Composition",
+    "Dependency",
+    "Generalization",
+    "Realization",
+    "Note Link",
+];
+pub(crate) const MULTS: &[&str] = &["—", "1", "0..1", "*", "0..*", "1..*"];
+
 pub(crate) const VISIBILITY: &[&str] = &["public", "private", "protected", "package"];
 
 pub const FONTS: &[&str] = &[
+    "Space Grotesk, sans-serif",
     "Arial, sans-serif",
     "Georgia, serif",
     "Times New Roman, serif",
@@ -129,6 +142,13 @@ impl OpenPlant {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let _ = window;
+        if let (true, [rid]) = (
+            self.wb.selected_shapes.is_empty(),
+            self.wb.selected_relations.as_slice(),
+        ) && let Some(r) = self.wb.doc().relations.iter().find(|r| &r.id == rid)
+        {
+            return self.relation_editor(r.clone(), cx);
+        }
         let node = self
             .wb
             .selected_node
@@ -212,6 +232,28 @@ impl OpenPlant {
                 )
                 .into_any_element();
             out = out.child(self.section("docs", "Documentation", body, cx));
+        }
+        if let Some(m) = self.prop.members.clone() {
+            let body = div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(
+                    div().font_family(MONO_FONT).text_size(px(14.)).child(
+                        Textarea::new(&m)
+                            .h(px(120.))
+                            .bg(c(INPUTBG))
+                            .border_color(c(LINE)),
+                    ),
+                )
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(c(MUTED))
+                        .child("One per line. Lines with ( ) are operations."),
+                )
+                .into_any_element();
+            out = out.child(self.section("members", "Members", body, cx));
         }
         let shape = self
             .wb
@@ -335,7 +377,100 @@ impl OpenPlant {
             .into_any_element()
     }
 
+    fn relation_editor(&self, r: Relation, cx: &mut Context<Self>) -> AnyElement {
+        let names = |id: &str| {
+            self.wb
+                .doc()
+                .shape(id)
+                .map(|s| s.label.replace('\n', " "))
+                .unwrap_or_default()
+        };
+        let kind = REL_KINDS
+            .iter()
+            .find(|k| crate::model::toolbox::edge_kind(k) == Some(r.kind))
+            .copied()
+            .unwrap_or("Association");
+        let mult = |m: &Option<String>| m.clone().unwrap_or_else(|| "—".into());
+        let row = |label: &'static str, el: AnyElement| {
+            div()
+                .mb_2()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(label_cell(label))
+                .child(el)
+        };
+        let body = div()
+            .flex()
+            .flex_col()
+            .child(row(
+                "from",
+                div()
+                    .flex_1()
+                    .truncate()
+                    .child(names(&r.from))
+                    .into_any_element(),
+            ))
+            .child(row(
+                "to",
+                div()
+                    .flex_1()
+                    .truncate()
+                    .child(names(&r.to))
+                    .into_any_element(),
+            ))
+            .child(row(
+                "kind",
+                self.select_box("rel-kind", kind.into(), REL_KINDS, cx),
+            ))
+            .child(row(
+                "from end",
+                self.select_box("rel-from", mult(&r.from_mult), MULTS, cx),
+            ))
+            .child(row(
+                "to end",
+                self.select_box("rel-to", mult(&r.to_mult), MULTS, cx),
+            ))
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(c(MUTED))
+                    .child("Double-click the line to edit its label."),
+            )
+            .into_any_element();
+        div()
+            .flex()
+            .flex_col()
+            .child(self.section("relation", "Relation", body, cx))
+            .into_any_element()
+    }
+
     pub fn pick_option(&mut self, key: &str, value: &str) {
+        let rel = self.wb.selected_relations.first().cloned();
+        match (key, rel) {
+            ("rel-kind", Some(id)) => {
+                if let Some(k) = crate::model::toolbox::edge_kind(value) {
+                    let tool = value.to_string();
+                    self.wb.edit_relation(&id, |r| {
+                        r.kind = k;
+                        r.tool = Some(tool);
+                    });
+                }
+                return;
+            }
+            ("rel-from" | "rel-to", Some(id)) => {
+                let v = (value != "—").then(|| value.to_string());
+                self.wb.edit_relation(&id, |r| {
+                    if key == "rel-from" {
+                        r.from_mult = v;
+                    } else {
+                        r.to_mult = v;
+                    }
+                });
+                return;
+            }
+            _ => {}
+        }
         match key {
             "font" => {
                 let v = value.to_string();

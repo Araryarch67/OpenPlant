@@ -108,7 +108,9 @@ fn styles_section_controls(cx: &mut TestAppContext) {
     let mut ui = Ui::open(cx);
     select(&mut ui, "c1");
     // Bring Styles above the fold of the editors column.
+    ui.click(id("sec-props"));
     ui.click(id("sec-docs"));
+    ui.click(id("sec-members"));
     ui.click(id("sec-puml"));
     ui.click(id("swatch-fill"));
     ui.click(id("preset-fill-6"));
@@ -127,7 +129,7 @@ fn styles_section_controls(cx: &mut TestAppContext) {
     ui.click(("dash", 1usize));
     assert_eq!(ui.shape("c1").style.unwrap().dash, Some(Dash::Dashed));
     ui.click(id("sel-font"));
-    ui.click(id("opt-font-1"));
+    ui.click(id("opt-font-2"));
     assert_eq!(
         ui.shape("c1").style.unwrap().font.as_deref(),
         Some("Georgia, serif")
@@ -154,7 +156,6 @@ fn styles_section_controls(cx: &mut TestAppContext) {
     // Give the canvas focus back (the font size field still has it).
     ui.update(|a, w, cx| a.focus_canvas(w, cx));
     ui.press("ctrl-a");
-    println!("DBG sel={:?} btn={:?} editors={:?}", ui.read(|a| a.wb.selected_shapes.clone()), ui.bounds(id("al-align.left")), ui.bounds("editors"));
     ui.click(id("al-align.left"));
     assert_eq!(ui.shape("c2").x, ui.shape("c1").x);
 }
@@ -197,4 +198,24 @@ fn statusbar_and_select_tool_buttons(cx: &mut TestAppContext) {
     ui.click(id("tool-0-0"));
     ui.click(id("tool-select"));
     assert_eq!(ui.read(|a| a.wb.active_tool.clone()), "Select");
+}
+
+#[gpui_kit::test]
+fn relation_panel_sets_kind_and_multiplicity(cx: &mut TestAppContext) {
+    let mut ui = Ui::open(cx);
+    ui.update(|a, _, cx| {
+        a.wb.select_relation("r1", false);
+        cx.notify();
+    });
+    ui.click(id("sel-rel-kind"));
+    ui.click(id("opt-rel-kind-3"));
+    ui.click(id("sel-rel-to"));
+    ui.click(id("opt-rel-to-4"));
+    let r = ui.doc(|d| d.relations[0].clone());
+    assert_eq!(
+        (r.kind, r.to_mult.as_deref()),
+        (crate::model::RelationKind::Composition, Some("0..*"))
+    );
+    let text = ui.doc(|d| crate::plantuml::generate_plantuml(d));
+    assert!(text.contains("*-- \"0..*\""), "{text}");
 }

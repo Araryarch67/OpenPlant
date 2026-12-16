@@ -8,6 +8,23 @@ pub struct Route {
     pub label: (f32, f32),
 }
 
+impl Route {
+    /// Where an end's multiplicity text goes: a little along the line from
+    /// that end and off to its side. Returns the text's centre.
+    pub fn end_label(&self, at_end: bool) -> (f32, f32) {
+        let n = self.pts.len();
+        let (p, q) = if at_end {
+            (self.pts[n - 1], self.pts[n - 2])
+        } else {
+            (self.pts[0], self.pts[1])
+        };
+        let (dx, dy) = (q.0 - p.0, q.1 - p.1);
+        let len = (dx * dx + dy * dy).sqrt().max(0.001);
+        let (ux, uy) = (dx / len, dy / len);
+        (p.0 + ux * 16.0 - uy * 11.0, p.1 + uy * 16.0 + ux * 11.0)
+    }
+}
+
 /// Manhattan path (PlantUML "ortho") between the facing borders of two shapes.
 pub fn ortho_route(a: &Shape, b: &Shape) -> Route {
     let (ax, ay) = a.center();
@@ -55,6 +72,45 @@ pub fn ortho_route(a: &Shape, b: &Shape) -> Route {
     }
 }
 
+/// Route of `r` in `doc`. Relations sharing the same pair of shapes are
+/// fanned out side by side instead of drawn on top of each other.
+pub fn relation_route(doc: &DiagramDoc, r: &Relation) -> Option<Route> {
+    let (a, b) = (doc.shape(&r.from)?, doc.shape(&r.to)?);
+    let mut route = ortho_route(a, b);
+    if r.from == r.to {
+        return Some(route);
+    }
+    let same =
+        |x: &Relation| (x.from == r.from && x.to == r.to) || (x.from == r.to && x.to == r.from);
+    let n = doc.relations.iter().filter(|x| same(x)).count();
+    if n < 2 {
+        return Some(route);
+    }
+    let i = doc
+        .relations
+        .iter()
+        .filter(|x| same(x))
+        .position(|x| x.id == r.id)
+        .unwrap_or(0);
+    let off = (i as f32 - (n - 1) as f32 / 2.0) * 16.0;
+    // Shift across the direction the route leaves its source in.
+    let horizontal = (route.pts[0].1 - route.pts[1].1).abs() < 0.5;
+    let last = route.pts.len() - 1;
+    for (i, p) in route.pts.iter_mut().enumerate() {
+        // Bends move both ways, so the middle segment separates too.
+        let bend = i != 0 && i != last;
+        if horizontal || bend {
+            p.1 += off;
+        }
+        if !horizontal || bend {
+            p.0 += off;
+        }
+    }
+    route.label.0 += off;
+    route.label.1 += off;
+    Some(route)
+}
+
 /// Straight line from the border of `a` toward the border of `b` (note links).
 pub fn straight_route(a: &Shape, b: &Shape) -> Vec<(f32, f32)> {
     let (ax, ay) = a.center();
@@ -96,10 +152,9 @@ pub(crate) fn seg_dist(px_: f32, py: f32, a: (f32, f32), b: (f32, f32)) -> f32 {
 
 pub fn relation_at(doc: &DiagramDoc, wx: f32, wy: f32, tol: f32) -> Option<String> {
     for r in doc.relations.iter().rev() {
-        let (Some(a), Some(b)) = (doc.shape(&r.from), doc.shape(&r.to)) else {
+        let Some(route) = relation_route(doc, r) else {
             continue;
         };
-        let route = ortho_route(a, b);
         if route
             .pts
             .windows(2)

@@ -85,7 +85,7 @@ impl OpenPlant {
                     .items_center()
                     .px_3()
                     .py(px(6.))
-                    .text_size(px(11.))
+                    .text_size(px(12.))
                     .text_color(c(MUTED))
                     .child(title)
                     .child(div().flex_1())

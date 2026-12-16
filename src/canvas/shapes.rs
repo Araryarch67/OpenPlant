@@ -307,9 +307,27 @@ pub fn paint_shape(
                     lk.stroke,
                 ));
             };
-            line(30.0, window);
-            line(h - 28.0, window);
+            let cb = s.class_box();
+            line(cb.sep1, window);
+            line(cb.sep2, window);
             if show_text {
+                let small = lk.fs * 0.9;
+                if let Some(st) = cb.stereotype {
+                    let top = xf.sy(s.y + 15.0) - small * 0.95;
+                    let x = xf.sx(s.x + w / 2.0);
+                    text_line(
+                        window,
+                        cx,
+                        &format!("«{st}»"),
+                        x,
+                        top,
+                        small,
+                        lk.text,
+                        lk.family,
+                        false,
+                        TAlign::Center,
+                    );
+                }
                 label_lines(
                     window,
                     cx,
@@ -317,11 +335,33 @@ pub fn paint_shape(
                     xf,
                     &lk,
                     anchor_x(&lk, 8.0),
-                    20.0,
+                    cb.name_baseline,
                     15.0,
                     lk.align,
                     1.0,
                 );
+                // Members: left-aligned rows under each separator.
+                let rows = cb
+                    .attrs
+                    .iter()
+                    .map(|m| (cb.sep1, m))
+                    .enumerate()
+                    .chain(cb.ops.iter().map(|m| (cb.sep2, m)).enumerate());
+                for (i, (sep, m)) in rows {
+                    let top = xf.sy(s.y + sep + 4.0 + i as f32 * MEMBER_ROW);
+                    text_line(
+                        window,
+                        cx,
+                        m,
+                        xf.sx(s.x + 8.0),
+                        top,
+                        small,
+                        lk.text,
+                        lk.family,
+                        false,
+                        TAlign::Left,
+                    );
+                }
             }
         }
     }

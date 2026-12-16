@@ -18,6 +18,37 @@ impl OpenPlant {
         self.zoom_at(self.wb.zoom * factor, w / 2.0, h / 2.0);
     }
 
+    /// Zooms the PlantUML render by `f` around (lx, ly) in its area;
+    /// zoom 1 = whole diagram fitted, `f` 0 = back to fit.
+    pub fn render_zoom_at(&mut self, f: f32, lx: f32, ly: f32) {
+        let z = (self.render_zoom * f).clamp(1.0, 20.0);
+        let f = z / self.render_zoom;
+        let (px, py) = self.render_pan;
+        self.render_pan = if z == 1.0 {
+            (0.0, 0.0)
+        } else {
+            (lx - (lx - px) * f, ly - (ly - py) * f)
+        };
+        self.render_zoom = z;
+    }
+
+    pub fn render_wheel(&mut self, ev: &ScrollWheelEvent, cx: &mut Context<Self>) {
+        let (x, y, _, _) = self.render_bounds.get();
+        if ev.modifiers.control || ev.modifiers.alt {
+            let f = match ev.delta {
+                ScrollDelta::Lines(l) => (l.y * 0.2).exp(),
+                ScrollDelta::Pixels(p) => (f32::from(p.y) * 0.01).exp(),
+            };
+            let (lx, ly) = (f32::from(ev.position.x) - x, f32::from(ev.position.y) - y);
+            self.render_zoom_at(f, lx, ly);
+        } else if self.render_zoom > 1.0 {
+            let d = ev.delta.pixel_delta(px(40.));
+            self.render_pan.0 += f32::from(d.x);
+            self.render_pan.1 += f32::from(d.y);
+        }
+        cx.notify();
+    }
+
     pub fn reset_view(&mut self) {
         self.auto_fit = None;
         self.wb.zoom = 1.0;

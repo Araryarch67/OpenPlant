@@ -89,7 +89,7 @@ fn plantuml_tab_syncs_both_ways(cx: &mut TestAppContext) {
     );
     assert!(
         ui.read(|a| a.puml_status.clone())
-            .starts_with("Rendered 2 classes")
+            .starts_with("Parsed 2 elements")
     );
     ui.press("ctrl-z");
     // ctrl-z goes to the textarea while it is focused; canvas undo is separate.
@@ -127,10 +127,12 @@ fn markdown_tab_edits_and_previews(cx: &mut TestAppContext) {
 fn ai_tab_controls(cx: &mut TestAppContext) {
     let mut ui = Ui::open(cx);
     ui.click(id("strip-ai"));
-    ui.click(id("ai-prov-1"));
-    assert!(!ui.read(|a| a.ai.local), "Cloud API selected");
+    // Provider choice is folded behind the "Local · model" link.
+    assert!(!ui.exists(id("ai-prov-1")));
     ui.click("ai-settings");
     assert!(ui.read(|a| a.ai.settings_open));
+    ui.click(id("ai-prov-1"));
+    assert!(!ui.read(|a| a.ai.local), "Cloud API selected");
     ui.click(("ai-ex", 1usize));
     let prompt = ui.read(|a| a.ai.prompt.clone());
     assert_eq!(

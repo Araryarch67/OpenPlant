@@ -305,3 +305,41 @@ fn minimap_click_recentres(cx: &mut TestAppContext) {
     let centre = ui.read(|a| a.xf().world(a.xf().ox + w / 2.0, a.xf().oy + h / 2.0));
     assert!((centre.0 - target.0).abs() < 1.0 && (centre.1 - target.1).abs() < 1.0);
 }
+
+#[gpui_kit::test]
+fn hover_arrow_click_adds_connected_shape(cx: &mut TestAppContext) {
+    let mut ui = Ui::open(cx);
+    let c1 = ui.center_of("c1");
+    ui.mv(c1, None, Default::default());
+    let s = ui.shape("c1");
+    let xf = ui.read(|a| a.xf());
+    let (ax, ay, _, _) = connect_arrows(&s, &xf)[2]; // bottom arrow
+    ui.click_at(point(px(ax), px(ay)), MouseButton::Left, Default::default());
+    let new = ui.doc(|d| d.shapes.last().cloned()).unwrap();
+    assert_eq!(new.kind(), s.kind(), "same kind as the source");
+    assert!(new.y > s.y + s.h, "placed below the source");
+    let r = ui.doc(|d| d.relations.last().cloned()).unwrap();
+    assert_eq!((r.from.as_str(), r.to.as_str()), ("c1", new.id.as_str()));
+    ui.update(|a, _, _| a.wb.undo());
+    assert_eq!(
+        ui.doc(|d| (d.shapes.len(), d.relations.len())),
+        (2, 1),
+        "one undo step"
+    );
+}
+
+#[gpui_kit::test]
+fn edge_tool_previews_line_to_pointer(cx: &mut TestAppContext) {
+    let mut ui = Ui::open(cx);
+    ui.click(id("tool-0-7")); // Association
+    let (c1, c2) = (ui.center_of("c1"), ui.center_of("c2"));
+    ui.click_at(c1, MouseButton::Left, Default::default());
+    ui.mv(c2, None, Default::default());
+    assert_eq!(
+        ui.read(|a| a.hover.clone()).as_deref(),
+        Some("c2"),
+        "target highlighted"
+    );
+    let (mx, my) = ui.read(|a| a.mouse);
+    assert_eq!((px(mx), px(my)), (c2.x, c2.y));
+}

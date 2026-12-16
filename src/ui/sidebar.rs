@@ -1,10 +1,11 @@
 //! Working diagrams, toolbox and panel resizers.
 
 use crate::app::*;
-use crate::model::toolbox::{TOOL_GROUPS, ToolKind};
+use crate::model::toolbox::{DIAGRAM_KINDS, TOOL_GROUPS, ToolKind};
 use crate::theme::*;
 use crate::ui::icons::*;
 use crate::ui::*;
+use crate::workbench::ToastKind;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -16,6 +17,13 @@ impl OpenPlant {
         let many = diagrams.len() > 1;
         let rows = diagrams.into_iter().map(|(id, name)| {
             let is_active = id == active;
+            let kind = self
+                .wb
+                .project
+                .diagrams
+                .get(&id)
+                .map(|d| d.kind.clone())
+                .unwrap_or_default();
             let (a, b) = (id.clone(), id.clone());
             div()
                 .id(eid(format!("wd-{id}")))
@@ -42,7 +50,7 @@ impl OpenPlant {
                         .when(is_active, |d| d.text_color(c(BLUE)))
                         .child(name.replace('\n', " ")),
                 )
-                .child(div().text_color(c(MUTED)).child("- Model"))
+                .child(div().text_color(c(MUTED)).truncate().child(kind))
                 .when(many, |d| {
                     d.child(div().flex_1()).child(
                         div()
@@ -53,10 +61,15 @@ impl OpenPlant {
                             .text_color(c(MUTED))
                             .hover(|s| s.bg(c(HOVER)).text_color(c(RED)))
                             .child("×")
-                            .on_click(cx.listener(move |this, _, _, cx| {
+                            .on_click(cx.listener(move |this, _, w, cx| {
                                 cx.stop_propagation();
                                 this.wb.delete_diagram(&b);
-                                cx.notify();
+                                this.toast(
+                                    ToastKind::Info,
+                                    "Diagram deleted. Ctrl+Z to undo.",
+                                    w,
+                                    cx,
+                                );
                             })),
                     )
                 })
@@ -144,7 +157,59 @@ impl OpenPlant {
             .w(px(self.wb.sidebar_w))
             .h_full()
             .bg(c(PANEL))
-            .child(header("WORKING DIAGRAMS"))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .pr_2()
+                    .child(header("WORKING DIAGRAMS").flex_1())
+                    .child(
+                        icon_button("wd-new")
+                            .child(div().text_color(c(FG)).child("+"))
+                            .tooltip(|w, cx| Tooltip::new("New diagram").build(w, cx))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.open_dropdown = Some("new-diagram");
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .children((self.open_dropdown == Some("new-diagram")).then(|| {
+                deferred(
+                    anchored().snap_to_window().child(
+                        div()
+                            .id("wd-kinds")
+                            .test_support()
+                            .ml(px(self.wb.sidebar_w - 200.0))
+                            .w(px(190.))
+                            .p_1()
+                            .rounded(px(8.))
+                            .border_1()
+                            .border_color(c(LINE))
+                            .bg(c(RAISED))
+                            .occlude()
+                            .children(DIAGRAM_KINDS.iter().enumerate().map(|(i, k)| {
+                                let k = *k;
+                                div()
+                                    .id(("wd-kind", i))
+                                    .test_support()
+                                    .px(px(10.))
+                                    .py(px(6.))
+                                    .rounded(px(6.))
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(c(HOVER)))
+                                    .child(k)
+                                    .on_click(cx.listener(move |this, _, w, cx| {
+                                        this.open_dropdown = None;
+                                        this.wb.add_diagram(k.trim_end_matches(" Diagram"));
+                                        this.pending_fit = true;
+                                        this.focus_canvas(w, cx);
+                                        cx.notify();
+                                    }))
+                            })),
+                    ),
+                )
+                .with_priority(3)
+            }))
             .child(
                 div()
                     .id("working")

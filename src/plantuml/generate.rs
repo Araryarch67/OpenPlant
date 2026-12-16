@@ -70,7 +70,8 @@ pub(crate) fn decl(sh: &Shape, alias: &str) -> String {
     let kw = keyword_for(sh);
     let flat = sh.label.replace('\n', "\\n").replace('"', "'");
     let stereo = match &sh.tool {
-        Some(t) if t.to_lowercase() != kw => format!(" <<{t}>>"),
+        // `enum` already says Enumeration; other tool names are stereotypes.
+        Some(t) if t.to_lowercase() != kw && t != "Enumeration" => format!(" <<{t}>>"),
         _ => String::new(),
     };
     format!("{kw} \"{flat}\" as {alias}{stereo}")
@@ -81,9 +82,42 @@ pub fn describe_shape(sh: &Shape) -> String {
 }
 
 pub fn generate_plantuml(d: &DiagramDoc) -> String {
-    let mut lines = vec!["@startuml".to_string(), format!("title {}", d.name)];
+    generate_keyed(d).0
+}
+
+/// Text plus, per shape id, the key PlantUML's SVG knows it by: the alias,
+/// or `line:N` for notes, which PlantUML names only by source line.
+pub fn generate_keyed(d: &DiagramDoc) -> (String, HashMap<String, String>) {
+    if let Some(src) = &d.source {
+        return (src.clone(), HashMap::new());
+    }
+    let title = d
+        .title
+        .as_deref()
+        .filter(|t| !t.trim().is_empty())
+        .unwrap_or(&d.name)
+        .replace('\n', "\\n");
+    let mut lines = vec!["@startuml".to_string(), format!("title {title}")];
+    let mut keys: HashMap<String, String> = HashMap::new();
     if let Some(p) = &d.preamble {
         lines.extend(p.iter().cloned());
+    }
+    // PlantUML rejects class-family elements next to actors, usecases,
+    // components... unless mixing is switched on.
+    const CLASSY: &[&str] = &["class", "interface", "abstract class", "enum", "annotation"];
+    let kws: Vec<String> = d
+        .shapes
+        .iter()
+        .filter(|s| s.kind() != ShapeKind::Note)
+        .map(keyword_for)
+        .collect();
+    let classy = kws.iter().any(|k| CLASSY.contains(&k.as_str()));
+    let other = kws.iter().any(|k| !CLASSY.contains(&k.as_str()));
+    let mixing_on = lines
+        .iter()
+        .any(|l| l.starts_with("allowmixing") || l.starts_with("allow_mixing"));
+    if classy && other && !mixing_on {
+        lines.push("allowmixing".into());
     }
     let ids: Vec<&str> = d.shapes.iter().map(|s| s.id.as_str()).collect();
     let mut alias_of: HashMap<&str, String> = HashMap::new();
@@ -112,6 +146,7 @@ pub fn generate_plantuml(d: &DiagramDoc) -> String {
         alias_of: &HashMap<&str, String>,
         ids: &[&str],
         lines: &mut Vec<String>,
+        keys: &mut HashMap<String, String>,
     ) {
         for s in d.shapes.iter().filter(|s| parent(s, ids) == pid) {
             let alias = &alias_of[s.id.as_str()];
@@ -120,6 +155,8 @@ pub fn generate_plantuml(d: &DiagramDoc) -> String {
             {
                 let target = alias_of.get(of).cloned().unwrap_or(of.to_string());
                 let side = s.note_side.unwrap_or(Side::Right).as_str();
+                // PlantUML tags a note with its first body line (0-based).
+                keys.insert(s.id.clone(), format!("line:{}", lines.len() + 1));
                 lines.push(format!("note {side} of {target}"));
                 for ln in s.label.split('\n') {
                     lines.push(if ln.is_empty() {
@@ -131,13 +168,20 @@ pub fn generate_plantuml(d: &DiagramDoc) -> String {
                 lines.push("end note".into());
                 continue;
             }
+            keys.insert(s.id.clone(), alias.clone());
             let has_kids = d
                 .shapes
                 .iter()
                 .any(|k| parent(k, ids) == Some(s.id.as_str()));
             if has_kids {
                 lines.push(format!("{} {{", decl(s, alias)));
-                emit(Some(&s.id), d, alias_of, ids, lines);
+                emit(Some(&s.id), d, alias_of, ids, lines, keys);
+                lines.push("}".into());
+            } else if !s.members.is_empty()
+                && matches!(s.kind(), ShapeKind::Class | ShapeKind::Interface)
+            {
+                lines.push(format!("{} {{", decl(s, alias)));
+                lines.extend(s.members.iter().map(|m| format!("  {m}")));
                 lines.push("}".into());
             } else {
                 lines.push(decl(s, alias));
@@ -154,7 +198,7 @@ pub fn generate_plantuml(d: &DiagramDoc) -> String {
             ));
         }
     }
-    emit(None, d, &alias_of, &ids, &mut lines);
+    emit(None, d, &alias_of, &ids, &mut lines, &mut keys);
     for r in &d.relations {
         let from = alias_of
             .get(r.from.as_str())
@@ -166,11 +210,21 @@ pub fn generate_plantuml(d: &DiagramDoc) -> String {
             .as_deref()
             .map(|l| format!(" : {l}"))
             .unwrap_or_default();
-        lines.push(format!("{from} {} {to}{suffix}", gen_arrow(r.kind)));
+        let fm = r
+            .from_mult
+            .as_deref()
+            .map(|m| format!(" \"{m}\""))
+            .unwrap_or_default();
+        let tm = r
+            .to_mult
+            .as_deref()
+            .map(|m| format!("\"{m}\" "))
+            .unwrap_or_default();
+        lines.push(format!("{from}{fm} {} {tm}{to}{suffix}", gen_arrow(r.kind)));
     }
     if let Some(l) = &d.legend {
         lines.extend(l.iter().cloned());
     }
     lines.push("@enduml".into());
-    lines.join("\n") + "\n"
+    (lines.join("\n") + "\n", keys)
 }

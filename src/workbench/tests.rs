@@ -98,7 +98,7 @@ fn reorder_nudge_resize_size_copy() {
 #[test]
 fn diagrams_add_switch_delete() {
     let mut wb = Workbench::new();
-    wb.add_diagram("Sequence");
+    wb.add_diagram("Package");
     assert_eq!(wb.project.diagrams.len(), 2);
     let new_id = wb.project.active_diagram_id.clone();
     assert!(wb.doc().shapes.is_empty());
@@ -171,4 +171,116 @@ fn tab_cycles_selection() {
     assert_eq!(wb.selected_shapes, vec!["c1".to_string()]);
     wb.select_step(false);
     assert_eq!(wb.selected_shapes, vec!["c2".to_string()]);
+}
+
+/// Everything the toolbox can drop or draw must come out as PlantUML that
+/// OpenPlant re-reads losslessly and (with a jar) real PlantUML accepts.
+/// Text-only kinds (and any script the canvas can't hold) are kept verbatim,
+/// never trimmed to the parser's subset, and their starters render.
+#[test]
+fn text_diagrams_are_kept_verbatim() {
+    use crate::plantuml::generate_plantuml;
+    use crate::services::renderer::{diagram_type, installed_jar, validate};
+    let jar = installed_jar(&crate::services::settings::Settings::default());
+    let mut wb = Workbench::new();
+    for kind in ["Sequence", "Activity", "State", "Timing"] {
+        wb.add_diagram(kind);
+        let text = generate_plantuml(wb.doc());
+        assert!(text.starts_with("@startuml"), "{kind}");
+        assert!(validate(&text, jar.as_deref()).is_empty(), "{kind}: {text}");
+    }
+    let seq = "@startuml\nactor User\nUser -> App : hi\nactivate App\n@enduml\n";
+    let kind = jar.as_deref().and_then(|j| diagram_type(j, seq));
+    if jar.is_some() {
+        assert_eq!(kind.as_deref(), Some("SEQUENCE"));
+    }
+    assert!(!wb.load_plantuml(seq, kind.as_deref()));
+    assert_eq!(generate_plantuml(wb.doc()), seq);
+    // Parses cleanly, but PlantUML calls it a sequence: stays text.
+    assert!(!wb.load_plantuml("@startuml\nAlice -> Bob\n@enduml", Some("SEQUENCE")));
+    let class = "@startuml\nclass A\nA --> B\n@enduml";
+    assert!(wb.load_plantuml(class, Some("CLASS")));
+    assert!(wb.doc().source.is_none());
+    assert_eq!(wb.doc().shapes.len(), 2);
+    assert!(wb.undo());
+    assert_eq!(generate_plantuml(wb.doc()), "@startuml\nAlice -> Bob\n@enduml", "undo restores the text");
+}
+
+#[test]
+fn toolbox_diagram_is_valid_plantuml() {
+    use crate::model::toolbox::{TOOL_GROUPS, ToolKind};
+    use crate::plantuml::{generate_plantuml, parse_plantuml};
+    use crate::services::renderer::{installed_jar, validate};
+    let mut wb = Workbench::new();
+    let mut nodes = vec![];
+    let mut edges = vec![];
+    for t in TOOL_GROUPS.iter().flat_map(|g| g.tools) {
+        match t.kind {
+            ToolKind::Node if !nodes.contains(&t.label) => nodes.push(t.label),
+            ToolKind::Edge if !edges.contains(&t.label) => edges.push(t.label),
+            _ => {}
+        }
+    }
+    let ids: Vec<String> = nodes
+        .iter()
+        .enumerate()
+        .map(|(i, t)| wb.add_shape(t, i as f32 * 50.0, 0.0, None))
+        .collect();
+    for (i, e) in edges.iter().enumerate() {
+        assert!(wb.add_relation(&ids[i], &ids[i + 1], e), "{e}");
+    }
+    let rid = wb.doc().relations[0].id.clone();
+    wb.set_relation_label(&rid, "uses: \"x\"");
+    // Class-family shapes carry members through PlantUML too.
+    for id in &ids {
+        if matches!(
+            wb.doc().shape(id).unwrap().kind(),
+            crate::model::ShapeKind::Class | crate::model::ShapeKind::Interface
+        ) {
+            wb.set_members(id, "+name: String\n-count: int\n+save(): void");
+        }
+    }
+    let text = generate_plantuml(wb.doc());
+    let again = parse_plantuml(&text);
+    assert!(again.skipped.is_empty(), "{:?}\n{text}", again.skipped);
+    assert_eq!(again.shapes.len(), wb.doc().shapes.len(), "{text}");
+    let kinds = |v: &[crate::model::Relation]| v.iter().map(|r| r.kind).collect::<Vec<_>>();
+    assert_eq!(
+        kinds(&again.relations),
+        kinds(&wb.doc().relations),
+        "{text}"
+    );
+    for (a, b) in again.shapes.iter().zip(&wb.doc().shapes) {
+        assert_eq!(
+            (a.kind(), &a.label, &a.members),
+            (b.kind(), &b.label, &b.members),
+            "{text}"
+        );
+    }
+    let jar = installed_jar(&crate::services::settings::Settings::default());
+    let issues = validate(&text, jar.as_deref());
+    assert!(issues.is_empty(), "{issues:?}\n{text}");
+}
+
+#[test]
+fn parallel_relations_fan_out() {
+    let mut wb = Workbench::new();
+    assert!(wb.add_relation("c1", "c2", "Dependency"));
+    let doc = wb.doc();
+    let a = crate::canvas::relation_route(doc, &doc.relations[0]).unwrap();
+    let b = crate::canvas::relation_route(doc, &doc.relations[1]).unwrap();
+    assert_ne!(a.pts, b.pts, "two c1-c2 relations must not overlap");
+}
+
+#[test]
+fn default_edge_and_toolbox_follow_kinds() {
+    let mut wb = Workbench::new();
+    let actor = wb.add_shape("Actor", 0.0, 400.0, None);
+    let uc = wb.add_shape("Usecase", 300.0, 400.0, None);
+    let note = wb.add_shape("Note", 600.0, 400.0, None);
+    assert_eq!(wb.default_edge(&actor, &uc), "Association");
+    assert_eq!(wb.default_edge("c1", &note), "Note Link");
+    assert_eq!(wb.default_edge("c1", "c2"), "Directed Association");
+    wb.add_diagram("Use Case");
+    assert_eq!(&wb.open_groups[..4], &[false, true, false, false]);
 }

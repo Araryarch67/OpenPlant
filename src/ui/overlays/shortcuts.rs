@@ -17,7 +17,7 @@ impl OpenPlant {
                 .child(
                     div()
                         .mb_1()
-                        .text_size(px(11.))
+                        .text_size(px(12.))
                         .text_color(c(MUTED))
                         .child(sec.0.to_uppercase()),
                 )

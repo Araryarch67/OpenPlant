@@ -139,6 +139,17 @@ fn view_toggles(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn text_diagrams_show_their_render(cx: &mut TestAppContext) {
+    let mut ui = Ui::open(cx);
+    assert!(ui.exists("diagram-wrap") && !ui.exists("render-view"));
+    // Sequence & co. have no canvas: they are their PlantUML render.
+    ui.update(|a, _, _| a.wb.add_diagram("Sequence"));
+    assert!(ui.exists("render-view") && !ui.exists("diagram-wrap"));
+    ui.update(|a, _, _| a.wb.activate_diagram("diag1"));
+    assert!(ui.exists("diagram-wrap"));
+}
+
+#[gpui_kit::test]
 fn escape_leaves_tools_and_typing_never_edits_diagram(cx: &mut TestAppContext) {
     let mut ui = Ui::open(cx);
     ui.click(id("tool-0-6"));

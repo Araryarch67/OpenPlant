@@ -359,7 +359,14 @@ impl OpenPlant {
         if self.space_down && inside {
             cursor = CursorStyle::OpenHand;
         }
-        let changed = hover != self.hover || cursor != self.cursor;
+        // Edge tool: the target under the pointer, and a live line from the
+        // chosen source (see canvas_view).
+        if inside && is_edge_tool(&self.wb.active_tool) {
+            hover = shape_at(doc, wx, wy);
+        }
+        let line_moved = self.pending_from.is_some() && (mx, my) != self.mouse;
+        self.mouse = (mx, my);
+        let changed = hover != self.hover || cursor != self.cursor || line_moved;
         self.hover = hover;
         self.cursor = cursor;
         changed
@@ -416,12 +423,36 @@ impl OpenPlant {
                 target: Some(t),
                 ..
             } => {
-                let tool = if is_edge_tool(&self.wb.active_tool) {
-                    self.wb.active_tool.clone()
-                } else {
-                    "Directed Association".into()
-                };
-                self.wb.add_relation(&from, &t, &tool);
+                let tool = self.wb.default_edge(&from, &t);
+                self.wb.add_relation(&from, &t, tool);
+            }
+            // Arrow dropped on blank canvas (or just clicked): like draw.io,
+            // a new shape of the same kind, already connected.
+            Drag::Connect {
+                from,
+                cx: ex,
+                cy: ey,
+                target: None,
+            } => {
+                if let Some(s) = self.wb.doc().shape(&from).cloned() {
+                    let (wx, wy) = xf.world(ex, ey);
+                    let (scx, scy) = s.center();
+                    let near = wx > s.x - 40.0
+                        && wx < s.x + s.w + 40.0
+                        && wy > s.y - 40.0
+                        && wy < s.y + s.h + 40.0;
+                    let (nx, ny) = if !near {
+                        (wx, wy)
+                    } else if (wx - scx).abs() / s.w >= (wy - scy).abs() / s.h {
+                        (scx + (s.w + 100.0) * (wx - scx).signum(), scy)
+                    } else {
+                        (scx, scy + (s.h + 100.0) * (wy - scy).signum())
+                    };
+                    let tool = s.tool.clone().unwrap_or_else(|| "Class".into());
+                    let edge = self.wb.default_edge(&from, &from);
+                    let id = self.wb.add_connected(&from, &tool, nx, ny, edge);
+                    self.begin_edit(EditTarget::Shape(id), window, cx);
+                }
             }
             Drag::Pan {
                 right: true,

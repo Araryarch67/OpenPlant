@@ -8,17 +8,36 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 impl OpenPlant {
+    /// Title bar: app mark, menus, document name, palette, then the
+    /// native window buttons (drawn by gpui-kit's `TitleBar`).
     pub(crate) fn menubar(&self, cx: &mut Context<Self>) -> AnyElement {
+        let doc_name = self
+            .wb
+            .file_path
+            .as_ref()
+            .and_then(|p| p.file_name())
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| "Untitled".into());
         let mut bar = div()
             .flex()
-            .flex_none()
+            .flex_1()
             .items_center()
             .gap(px(2.))
-            .px_2()
-            .py_1()
-            .bg(c(PANEL))
-            .border_b_1()
-            .border_color(c(LINE));
+            .h_full()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .pr_2()
+                    .child(div().size(px(12.)).rounded(px(3.)).bg(c(BLUE)))
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::BOLD)
+                            .child("OpenPlant"),
+                    ),
+            );
         for (i, m) in MENUS.iter().enumerate() {
             let open = self.open_menu == Some(i);
             let btn = div()
@@ -47,7 +66,7 @@ impl OpenPlant {
             let mut wrap = div().relative().child(btn);
             if open {
                 wrap = wrap.child(
-                    div().absolute().top(px(26.)).left_0().child(
+                    div().absolute().top(px(28.)).left_0().child(
                         deferred(anchored().snap_to_window().child(self.menu_panel(i, cx)))
                             .with_priority(2),
                     ),
@@ -55,7 +74,26 @@ impl OpenPlant {
             }
             bar = bar.child(wrap);
         }
-        bar.child(div().flex_1())
+        let title = div()
+            .flex_1()
+            .flex()
+            .justify_center()
+            .gap(px(6.))
+            .text_xs()
+            .text_color(c(MUTED))
+            .child(doc_name)
+            .child(div().child("·"))
+            .child(
+                div()
+                    .max_w(px(420.))
+                    .truncate()
+                    .child(self.wb.doc().name.replace('\n', " ")),
+            )
+            .when(self.wb.project.modified, |d| {
+                d.child(div().text_color(c(BLUE)).child("●"))
+            });
+        let bar = bar
+            .child(title)
             .child(
                 div()
                     .id("palette-btn")
@@ -72,6 +110,12 @@ impl OpenPlant {
                     .child("Palette")
                     .on_click(cx.listener(|this, _, w, cx| this.run("view.palette", w, cx))),
             )
+            .child(div().w(px(8.)));
+        gpui_kit::component::TitleBar::new()
+            .bg(c(PANEL))
+            .border_color(c(LINE))
+            .pl(px(8.))
+            .child(bar)
             .into_any_element()
     }
 
@@ -103,7 +147,7 @@ impl OpenPlant {
                 .child(div().flex_1().child(item.label))
                 .children(
                     item.kbd
-                        .map(|k| div().text_size(px(11.)).text_color(c(MUTED)).child(k)),
+                        .map(|k| div().text_size(px(12.)).text_color(c(MUTED)).child(k)),
                 )
                 .on_click(cx.listener(move |this, _, w, cx| this.run(cmd_id, w, cx)));
             panel = panel.child(row);

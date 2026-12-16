@@ -66,4 +66,9 @@ pub struct Relation {
     pub tool: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
+    /// Multiplicity at the source / target end (`A "1" --> "*" B`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_mult: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to_mult: Option<String>,
 }

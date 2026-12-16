@@ -7,6 +7,7 @@ mod files;
 mod palette;
 mod pointer;
 mod props;
+mod raster;
 mod sync;
 mod view;
 
@@ -102,6 +103,8 @@ pub struct PropInputs {
     pub node: Option<String>,
     pub fields: Vec<(&'static str, Entity<InputState>)>,
     pub doc: Option<Entity<TextareaState>>,
+    /// Class members, one per line (class-family shapes only).
+    pub members: Option<Entity<TextareaState>>,
     pub font_size: Option<Entity<InputState>>,
     _subs: Vec<Subscription>,
 }
@@ -133,10 +136,16 @@ pub struct OpenPlant {
     pub canvas_focus: FocusHandle,
     /// Canvas element bounds in window coordinates (x, y, w, h).
     pub canvas_bounds: Rc<Cell<(f32, f32, f32, f32)>>,
+    /// PlantUML render area, and its zoom (1 = fitted) and pan.
+    pub render_bounds: Rc<Cell<(f32, f32, f32, f32)>>,
+    pub render_zoom: f32,
+    pub render_pan: (f32, f32),
     pub drag: Drag,
     pub hover: Option<String>,
     pub pending_from: Option<String>,
     pub space_down: bool,
+    /// Last pointer position (window coordinates).
+    pub mouse: (f32, f32),
     pub cursor: CursorStyle,
     pub open_menu: Option<usize>,
     pub ctx_menu: Option<CtxMenu>,
@@ -157,6 +166,22 @@ pub struct OpenPlant {
     pub puml_status: String,
     pub puml_last_set: String,
     pub puml_task: Option<Task<()>>,
+    /// Latest plantuml.jar render, the text it was asked for, and
+    /// PlantUML's error for that text, if any.
+    pub live: Option<raster::Rendered>,
+    pub live_text: String,
+    pub live_err: Option<String>,
+    pub live_task: Option<Task<()>>,
+    /// Re-raster at a new zoom: the scale asked for (0 = none in flight).
+    pub raster_want: f32,
+    pub raster_task: Option<Task<()>>,
+    /// First-run page: install PlantUML (Java + plantuml.jar).
+    pub setup_open: bool,
+    pub setup_java: Option<bool>,
+    pub setup_busy: bool,
+    pub setup_msg: String,
+    /// File shown in the window, followed for outside changes (e.g. MCP agents).
+    pub watch: Option<files::Watch>,
     pub md_input: Entity<TextareaState>,
     pub md_preview: bool,
     pub md_doc: String,
@@ -213,16 +238,22 @@ impl OpenPlant {
         let focus = cx.focus_handle();
         let canvas_focus = cx.focus_handle();
         window.focus(&canvas_focus, cx);
-        Self {
+        let setup_open =
+            !cfg!(test) && crate::services::renderer::installed_jar(&settings).is_none();
+        let mut this = Self {
             wb,
             settings,
             focus,
             canvas_focus,
             canvas_bounds: Rc::new(Cell::new((0.0, 0.0, 0.0, 0.0))),
+            render_bounds: Rc::new(Cell::new((0.0, 0.0, 0.0, 0.0))),
+            render_zoom: 1.0,
+            render_pan: (0.0, 0.0),
             drag: Drag::None,
             hover: None,
             pending_from: None,
             space_down: false,
+            mouse: (0.0, 0.0),
             cursor: CursorStyle::Arrow,
             open_menu: None,
             ctx_menu: None,
@@ -237,6 +268,7 @@ impl OpenPlant {
                 node: None,
                 fields: vec![],
                 doc: None,
+                members: None,
                 font_size: None,
                 _subs: vec![],
             },
@@ -249,6 +281,17 @@ impl OpenPlant {
             puml_status: String::new(),
             puml_last_set: String::new(),
             puml_task: None,
+            live: None,
+            raster_want: 0.0,
+            raster_task: None,
+            live_text: String::new(),
+            live_err: None,
+            live_task: None,
+            setup_open,
+            setup_java: None,
+            setup_busy: false,
+            setup_msg: String::new(),
+            watch: None,
             md_input,
             md_preview: false,
             md_doc: String::new(),
@@ -256,7 +299,27 @@ impl OpenPlant {
             pending_fit: false,
             auto_fit: None,
             _subs: subs,
+        };
+        if setup_open {
+            this.setup_check(window, cx);
         }
+        if !cfg!(test) {
+            cx.spawn_in(window, async move |this, cx| {
+                loop {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(700))
+                        .await;
+                    if this
+                        .update_in(cx, |this, window, cx| this.check_watch(window, cx))
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            })
+            .detach();
+        }
+        this
     }
 
     /// `openplant <file>`: open a project or PlantUML file at startup.
