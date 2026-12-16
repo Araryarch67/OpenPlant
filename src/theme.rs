@@ -19,7 +19,7 @@ pub const PAPER: u32 = 0xf4f1e8;
 pub const PAPERGRID: u32 = 0xddd8c8;
 pub const CHIP: u32 = 0xc9c2ae;
 
-pub const UI_FONT: &str = "Inter";
+pub const UI_FONT: &str = "Space Grotesk";
 pub const MONO_FONT: &str = "Iosevka Nerd Font";
 
 pub fn c(v: u32) -> Hsla {
@@ -37,8 +37,8 @@ pub fn sel_bg() -> Hsla {
     ca(BLUE, 0.2)
 }
 
-/// Map stored CSS-style font stacks onto fonts present on Linux.
-/// Arial/Liberation Sans share metrics, so saved layouts keep their fit.
+/// Map stored CSS-style font stacks onto installed fonts; anything unknown
+/// (including the default stack) draws in Space Grotesk.
 pub fn canvas_font(css: &str) -> &'static str {
     let first = css
         .split(',')
@@ -52,7 +52,8 @@ pub fn canvas_font(css: &str) -> &'static str {
         "times new roman" | "serif" => "Liberation Serif",
         "courier new" | "monospace" | "monospaced" => "Liberation Mono",
         "verdana" => "DejaVu Sans",
-        _ => "Liberation Sans",
+        "arial" | "helvetica" => "Liberation Sans",
+        _ => "Space Grotesk",
     }
 }
 
@@ -60,7 +61,7 @@ pub fn apply(cx: &mut App) {
     Theme::change(ThemeMode::Dark, None, cx);
     let t = Theme::global_mut(cx);
     t.font_family = UI_FONT.into();
-    t.font_size = px(13.);
+    t.font_size = px(14.);
     t.mono_font_family = MONO_FONT.into();
     t.radius = px(6.);
     t.radius_lg = px(8.);

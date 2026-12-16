@@ -88,7 +88,7 @@ fn context_menu_adds_shape_and_diagram(cx: &mut TestAppContext) {
 
     ui.click_at(blank, MouseButton::Right, Default::default());
     ui.hover("cm-add-diagram");
-    ui.click(("cm-diag-item", 6usize)); // Use Case Diagram
+    ui.click(("cm-diag-item", 1usize)); // Use Case Diagram
     assert_eq!(ui.read(|a| a.wb.project.diagrams.len()), 2);
     assert_eq!(ui.doc(|d| d.kind.clone()), "Use Case");
 

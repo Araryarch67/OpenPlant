@@ -29,6 +29,7 @@ impl Render for OpenPlant {
         self.keep_fitted(window);
         self.ensure_prop_inputs(window, cx);
         self.sync_puml_from_canvas(window, cx);
+        self.refresh_live(window, cx);
         if self.wb.bottom_tab.as_deref() == Some("nav") {
             self.sync_md(window, cx);
         }
@@ -68,6 +69,7 @@ impl Render for OpenPlant {
             .then(|| self.palette_view(window, cx));
         let shortcuts = self.shortcuts_open.then(|| self.shortcuts_view(window, cx));
         let picker = self.picker_for.map(|k| self.picker_view(k, window, cx));
+        let setup = self.setup_open.then(|| self.setup_view(window, cx));
 
         let root = div()
             .id("root")
@@ -103,5 +105,6 @@ impl Render for OpenPlant {
             .children(palette)
             .children(shortcuts)
             .children(picker)
+            .children(setup)
     }
 }

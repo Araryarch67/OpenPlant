@@ -1,0 +1,445 @@
+//! Real PlantUML through a local `plantuml.jar` (Java): the only renderer.
+//! Previews and exports come from it, and its layout/colors are copied onto
+//! the canvas.
+
+use crate::model::{DiagramDoc, ShapeStyle};
+use crate::services::settings::{Settings, config_dir};
+use regex::Regex;
+use std::collections::HashMap;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::LazyLock;
+
+pub const JAR_VERSION: &str = "1.2026.10";
+
+pub fn jar_url() -> String {
+    format!(
+        "https://github.com/plantuml/plantuml/releases/download/v{JAR_VERSION}/plantuml-{JAR_VERSION}.jar"
+    )
+}
+
+/// Configured jar: settings, then `PLANTUML_JAR`, then the config folder.
+pub fn jar_path(s: &Settings) -> Option<PathBuf> {
+    if !s.plantuml_jar.trim().is_empty() {
+        return Some(PathBuf::from(s.plantuml_jar.trim()));
+    }
+    std::env::var_os("PLANTUML_JAR")
+        .map(PathBuf::from)
+        .or_else(|| config_dir().map(|d| d.join("plantuml.jar")))
+}
+
+/// The jar, only if it is actually there.
+pub fn installed_jar(s: &Settings) -> Option<PathBuf> {
+    jar_path(s).filter(|p| p.is_file())
+}
+
+fn command(program: &str) -> Command {
+    let mut c = Command::new(program);
+    // No console window flashing up from the GUI on Windows.
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        c.creation_flags(0x0800_0000);
+    }
+    c
+}
+
+pub fn java_ok() -> bool {
+    command("java")
+        .arg("-version")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+/// Downloads the official jar (written to `<dest>.part`, then renamed, so a
+/// broken download never looks installed).
+pub fn install_jar(dest: &Path) -> Result<(), String> {
+    if let Some(dir) = dest.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    let res = ureq::get(&jar_url()).call().map_err(|e| e.to_string())?;
+    let part = dest.with_extension("jar.part");
+    let mut f = std::fs::File::create(&part).map_err(|e| e.to_string())?;
+    let n = std::io::copy(&mut res.into_body().into_reader(), &mut f).map_err(|e| e.to_string())?;
+    drop(f);
+    // The release jar is ~28 MB; anything tiny is an error page.
+    if n < 1_000_000 {
+        let _ = std::fs::remove_file(&part);
+        return Err(format!("download too small ({n} bytes)"));
+    }
+    std::fs::rename(&part, dest).map_err(|e| e.to_string())
+}
+
+/// `java -jar plantuml.jar -tsvg -pipe`. Syntax errors come back as `Err`
+/// with PlantUML's own message (`line N: ...`).
+pub fn render_svg(jar: &Path, text: &str) -> Result<String, String> {
+    String::from_utf8(render(jar, text, "-tsvg")?).map_err(|e| e.to_string())
+}
+
+static DIAGRAM_TYPE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#"data-diagram-type="(\w+)""#).unwrap());
+
+/// PlantUML's own verdict on what `text` is: CLASS, DESCRIPTION (use case,
+/// component, deployment), SEQUENCE, ACTIVITY, STATE, ... `None` when it
+/// does not render.
+pub fn diagram_type(jar: &Path, text: &str) -> Option<String> {
+    let svg = render_svg(jar, text).ok()?;
+    Some(DIAGRAM_TYPE.captures(&svg)?[1].to_string())
+}
+
+fn render(jar: &Path, text: &str, format: &str) -> Result<Vec<u8>, String> {
+    let mut child = command("java")
+        .args(["-Djava.awt.headless=true", "-jar"])
+        .arg(jar)
+        .args([format, "-pipe", "-charset", "UTF-8"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("Java not found ({e}). Install Java 11+ first."))?;
+    child
+        .stdin
+        .take()
+        .ok_or("no stdin")?
+        .write_all(text.as_bytes())
+        .map_err(|e| e.to_string())?;
+    let out = child.wait_with_output().map_err(|e| e.to_string())?;
+    if out.status.success() {
+        return Ok(out.stdout);
+    }
+    // stderr: "ERROR\n<0-based line>\n<message>\n..."
+    let err = String::from_utf8_lossy(&out.stderr);
+    let mut l = err.lines().map(str::trim).filter(|l| !l.is_empty());
+    Err(match (l.next(), l.next(), l.next()) {
+        (Some("ERROR"), Some(n), Some(msg)) => match n.parse::<usize>() {
+            Ok(n) => format!("line {}: {msg}", n + 1),
+            Err(_) => format!("{n}: {msg}"),
+        },
+        _ => format!("PlantUML failed: {}", err.trim()),
+    })
+}
+
+/// Problems that keep `text` from rendering. PlantUML itself is the judge;
+/// without a jar only the envelope is checked. Empty = good.
+pub fn validate(text: &str, jar: Option<&Path>) -> Vec<String> {
+    let mut issues = vec![];
+    if !text.contains("@startuml") || !text.contains("@enduml") {
+        issues.push("Missing @startuml / @enduml.".to_string());
+    }
+    if let Some(jar) = jar
+        && let Err(e) = render_svg(jar, text)
+    {
+        issues.push(format!("PlantUML: {e}"));
+    }
+    issues
+}
+
+/// Rasterises PlantUML's SVG (preview thumbnails, MCP images).
+pub fn svg_to_png(svg: &str, scale: f32) -> Result<Vec<u8>, String> {
+    let mut opt = resvg::usvg::Options::default();
+    opt.fontdb_mut().load_system_fonts();
+    let tree = resvg::usvg::Tree::from_str(svg, &opt).map_err(|e| e.to_string())?;
+    // Huge diagrams: shrink the scale to stay under ~100 MP.
+    let area = tree.size().width() * tree.size().height();
+    let scale = scale.min((100e6 / area.max(1.0)).sqrt());
+    let size = tree
+        .size()
+        .to_int_size()
+        .scale_by(scale)
+        .ok_or("diagram too large")?;
+    let mut pixmap =
+        resvg::tiny_skia::Pixmap::new(size.width(), size.height()).ok_or("diagram too large")?;
+    resvg::render(
+        &tree,
+        resvg::tiny_skia::Transform::from_scale(scale, scale),
+        &mut pixmap.as_mut(),
+    );
+    pixmap.encode_png().map_err(|e| e.to_string())
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Placed {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    pub fill: Option<String>,
+    pub stroke: Option<String>,
+    pub text: Option<String>,
+}
+
+static GROUP: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#"<g class="(?:entity|cluster)"([^>]*)>(.*?)</g>"#).unwrap());
+static ELEM: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"<(rect|ellipse|path|polygon|text)\b([^>]*)>").unwrap());
+static ATTR: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"([\w-]+)="([^"]*)""#).unwrap());
+static TOKEN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[A-Za-z]|-?\d+(?:\.\d+)?").unwrap());
+
+/// End points of an absolute SVG path (or polygon list). Arcs carry radius
+/// and flags before their end point, so only their last pair counts.
+fn path_points(d: &str) -> Vec<(f32, f32)> {
+    let (mut out, mut nums, mut cmd) = (vec![], Vec::<f32>::new(), 'M');
+    let mut flush = |cmd: char, nums: &mut Vec<f32>| {
+        let step = if cmd.eq_ignore_ascii_case(&'a') { 7 } else { 2 };
+        for g in nums.chunks_exact(step) {
+            out.push((g[step - 2], g[step - 1]));
+        }
+        nums.clear();
+    };
+    for t in TOKEN.find_iter(d).map(|m| m.as_str()) {
+        match t.parse::<f32>() {
+            Ok(v) => nums.push(v),
+            Err(_) => {
+                flush(cmd, &mut nums);
+                cmd = t.chars().next().unwrap_or('M');
+            }
+        }
+    }
+    flush(cmd, &mut nums);
+    out
+}
+static STROKE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"stroke:(#[0-9A-Fa-f]{3,8})").unwrap());
+
+/// Bounding box and colors of every entity/cluster in PlantUML's SVG, keyed
+/// by alias (last segment of the qualified name) or `line:N` for notes.
+pub fn parse_layout(svg: &str) -> HashMap<String, Placed> {
+    groups(svg).into_iter().map(|(k, p, _)| (k, p)).collect()
+}
+
+static DEFS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?s)<defs>.*?</defs>").unwrap());
+
+/// Transparent margin around each sprite so edge strokes aren't clipped.
+pub const SPRITE_PAD: f32 = 2.0;
+
+/// Each entity/cluster of PlantUML's SVG cut out as its own standalone SVG
+/// (viewBox = its box + `SPRITE_PAD`): the canvas paints these at the
+/// shapes' positions, so elements look exactly like PlantUML yet stay
+/// draggable.
+pub fn sprites(svg: &str) -> Vec<(String, Placed, String)> {
+    let defs = DEFS.find(svg).map_or("", |m| m.as_str());
+    groups(svg)
+        .into_iter()
+        .map(|(key, p, g)| {
+            let d = SPRITE_PAD;
+            let frag = format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="{w}" height="{h}" viewBox="{x} {y} {w} {h}">{defs}{g}</svg>"#,
+                x = p.x - d,
+                y = p.y - d,
+                w = p.w + 2.0 * d,
+                h = p.h + 2.0 * d,
+            );
+            (key, p, frag)
+        })
+        .collect()
+}
+
+/// (key, box + colors, the group's own SVG) per entity/cluster.
+fn groups(svg: &str) -> Vec<(String, Placed, String)> {
+    let mut out = vec![];
+    for g in GROUP.captures_iter(svg) {
+        let head: HashMap<&str, &str> = ATTR
+            .captures_iter(g.get(1).unwrap().as_str())
+            .map(|c| (c.get(1).unwrap().as_str(), c.get(2).unwrap().as_str()))
+            .collect();
+        let Some(name) = head.get("data-qualified-name").copied() else {
+            continue;
+        };
+        let key = match (name.strip_prefix("GMN"), head.get("data-source-line")) {
+            (Some(n), Some(line)) if n.chars().all(|c| c.is_ascii_digit()) => {
+                format!("line:{line}")
+            }
+            _ => name.rsplit('.').next().unwrap_or(name).to_string(),
+        };
+        let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+        let mut grow = |x: f32, y: f32| {
+            x0 = x0.min(x);
+            y0 = y0.min(y);
+            x1 = x1.max(x);
+            y1 = y1.max(y);
+        };
+        let (mut fill, mut stroke, mut text) = (None, None, None);
+        for e in ELEM.captures_iter(&g[2]) {
+            let a: HashMap<&str, &str> = ATTR
+                .captures_iter(e.get(2).unwrap().as_str())
+                .map(|c| (c.get(1).unwrap().as_str(), c.get(2).unwrap().as_str()))
+                .collect();
+            let f = |k: &str| a.get(k).and_then(|v| v.parse::<f32>().ok()).unwrap_or(0.0);
+            match &e[1] {
+                "rect" => {
+                    grow(f("x"), f("y"));
+                    grow(f("x") + f("width"), f("y") + f("height"));
+                }
+                "ellipse" => {
+                    grow(f("cx") - f("rx"), f("cy") - f("ry"));
+                    grow(f("cx") + f("rx"), f("cy") + f("ry"));
+                }
+                "text" => {
+                    text = text.or(a.get("fill").map(|s| s.to_string()));
+                    grow(f("x"), f("y") - 14.0);
+                    grow(f("x") + f("textLength"), f("y") + 4.0);
+                }
+                kind => {
+                    let pts = a.get(if kind == "path" { "d" } else { "points" });
+                    for (x, y) in pts.map(|d| path_points(d)).unwrap_or_default() {
+                        grow(x, y);
+                    }
+                }
+            }
+            if &e[1] != "text" {
+                if fill.is_none() {
+                    fill = a
+                        .get("fill")
+                        .filter(|f| f.starts_with('#'))
+                        .map(|s| s.to_string());
+                }
+                if stroke.is_none() {
+                    stroke = a
+                        .get("style")
+                        .and_then(|s| STROKE.captures(s))
+                        .map(|c| c[1].to_string());
+                }
+            }
+        }
+        if x1 > x0 && y1 > y0 {
+            let placed = Placed {
+                x: x0,
+                y: y0,
+                w: x1 - x0,
+                h: y1 - y0,
+                fill,
+                stroke,
+                text,
+            };
+            out.push((key, placed, g[0].to_string()));
+        }
+    }
+    out
+}
+
+/// Moves shapes to PlantUML's layout and takes its colors. `keys` maps shape
+/// id -> SVG key (from `generate_keyed`). Returns how many shapes moved.
+pub fn apply_layout(
+    doc: &mut DiagramDoc,
+    keys: &HashMap<String, String>,
+    placed: &HashMap<String, Placed>,
+) -> usize {
+    let mut n = 0;
+    for sh in &mut doc.shapes {
+        let Some(p) = keys.get(&sh.id).and_then(|k| placed.get(k)) else {
+            continue;
+        };
+        sh.x = p.x.round();
+        sh.y = p.y.round();
+        sh.w = p.w.round().max(20.0);
+        sh.h = p.h.round().max(20.0);
+        // Our member rows are a bit taller than PlantUML's; never clip them.
+        sh.fit_members();
+        let st = sh.style.get_or_insert_with(ShapeStyle::default);
+        st.fill = p.fill.clone().or(st.fill.take());
+        st.stroke = p.stroke.clone().or(st.stroke.take());
+        st.text = p.text.clone().or(st.text.take());
+        n += 1;
+    }
+    n
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::plantuml::parse_plantuml;
+
+    // Trimmed from real PlantUML 1.2026.10 output.
+    const SVG: &str = r##"<svg><g class="cluster" data-qualified-name="Core_Domain" id="ent0001" data-source-line="1"><rect x="7" y="7" width="168" height="133" fill="#F1F1F1" style="stroke:#181818;stroke-width:1;" rx="2.5" ry="2.5"/><text x="47" y="23" fill="#000000" font-size="14" textLength="88">Core Domain</text></g><g class="entity" data-qualified-name="Core_Domain.US" id="ent0002" data-source-line="2"><rect x="31" y="40" width="120" height="36" fill="#DBEAFE" style="stroke:#2563EB;stroke-width:0.5;"/><text x="41" y="62" fill="#0F172A" font-size="14" textLength="100">User Service</text></g><g class="entity" data-qualified-name="GMN3" id="ent0004" data-source-line="5"><path d="M200,40 L260,40 L270,50 L270,80 L200,80 L200,40" fill="#FEFFDD" style="stroke:#181818;stroke-width:0.5;"/></g><g class="entity" data-qualified-name="B" id="ent0006" data-source-line="7"><ellipse cx="85.9" cy="200" rx="8" ry="8" fill="#FEF3C7" style="stroke:#D97706;stroke-width:0.5;"/><path d="M85.9,208 L85.9,235 M72.9,216 L98.9,216" fill="none"/></g></svg>"##;
+
+    #[test]
+    fn sprites_are_standalone_svgs() {
+        let s = sprites(SVG);
+        let (_, p, frag) = s.iter().find(|(k, _, _)| k == "US").unwrap();
+        assert_eq!(p.w, 120.0);
+        assert!(frag.contains(r#"viewBox="29 38 124 40""#), "{frag}");
+        let png = svg_to_png(frag, 2.0).unwrap();
+        assert_eq!(&png[..4], b"\x89PNG");
+    }
+
+    #[test]
+    fn arcs_do_not_stretch_boxes() {
+        let pts = path_points("M1654,1733 L1654,1867 A6,6 0 0 0 1660,1873 L1926,1873");
+        assert_eq!(
+            pts,
+            vec![
+                (1654.0, 1733.0),
+                (1654.0, 1867.0),
+                (1660.0, 1873.0),
+                (1926.0, 1873.0)
+            ]
+        );
+    }
+
+    #[test]
+    fn reads_boxes_colors_and_note_lines() {
+        let p = parse_layout(SVG);
+        assert_eq!(p.len(), 4);
+        let us = &p["US"];
+        assert_eq!((us.x, us.y, us.w, us.h), (31.0, 40.0, 120.0, 36.0));
+        assert_eq!(us.fill.as_deref(), Some("#DBEAFE"));
+        assert_eq!(us.stroke.as_deref(), Some("#2563EB"));
+        assert_eq!(us.text.as_deref(), Some("#0F172A"));
+        assert_eq!(p["Core_Domain"].w, 168.0);
+        assert_eq!((p["line:5"].x, p["line:5"].w), (200.0, 70.0));
+        let b = &p["B"];
+        assert_eq!((b.y, b.h), (192.0, 43.0));
+    }
+
+    /// The sample, re-generated from the canvas, still renders in PlantUML
+    /// and its layout reaches every shape. Needs a jar (else parser-only).
+    #[test]
+    fn generated_sample_is_valid_and_laid_out() {
+        let p = parse_plantuml(include_str!(
+            "../../sample-puml/enterprise-library-management.puml"
+        ));
+        assert!(p.skipped.is_empty(), "{:?}", p.skipped);
+        let mut doc = DiagramDoc {
+            id: "d".into(),
+            name: p.title.clone().unwrap(),
+            kind: "Class".into(),
+            shapes: p.shapes,
+            relations: p.relations,
+            preamble: Some(p.preamble),
+            legend: Some(p.legend),
+            title: p.title_text,
+            source: None,
+        };
+        let (text, keys) = crate::plantuml::generate_keyed(&doc);
+        let jar = installed_jar(&Settings::default());
+        assert!(validate(&text, jar.as_deref()).is_empty());
+        if let Some(jar) = jar {
+            let placed = parse_layout(&render_svg(&jar, &text).unwrap());
+            let missing: Vec<_> = doc
+                .shapes
+                .iter()
+                .filter(|s| !placed.contains_key(&keys[&s.id]))
+                .map(|s| (&keys[&s.id], s.kind()))
+                .collect();
+            assert!(missing.is_empty(), "{missing:?}");
+            assert_eq!(apply_layout(&mut doc, &keys, &placed), doc.shapes.len());
+        }
+    }
+
+    #[test]
+    fn validate_uses_plantuml() {
+        let ok = validate("@startuml\nclass A\nA --> B\n@enduml", None);
+        assert!(ok.is_empty(), "{ok:?}");
+        assert!(validate("class A", None)[0].contains("@startuml"));
+        if let Some(jar) = installed_jar(&Settings::default()) {
+            let bad = validate("@startuml\nfoo bar baz -\n@enduml", Some(&jar));
+            assert!(bad.iter().any(|i| i.starts_with("PlantUML: line")), "{bad:?}");
+            // Sequence diagrams were dropped by the old parser; PlantUML takes them.
+            let seq = "@startuml\nAlice -> Bob : hi\n@enduml";
+            assert!(validate(seq, Some(&jar)).is_empty());
+        }
+    }
+}

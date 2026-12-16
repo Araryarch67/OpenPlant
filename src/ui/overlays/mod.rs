@@ -42,5 +42,6 @@ impl OpenPlant {
 mod context_menu;
 mod palette;
 mod picker;
+mod setup;
 mod shortcuts;
 mod toasts;

@@ -49,7 +49,7 @@ impl OpenPlant {
                 .children(kbd.map(|k| {
                     div()
                         .pl_6()
-                        .text_size(px(11.))
+                        .text_size(px(12.))
                         .text_color(c(MUTED))
                         .child(k)
                 }))

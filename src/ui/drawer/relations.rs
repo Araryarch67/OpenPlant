@@ -29,7 +29,7 @@ impl OpenPlant {
                 .border_color(c(LINE))
                 .truncate()
                 .when(head, |d| {
-                    d.text_size(px(11.))
+                    d.text_size(px(12.))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(c(MUTED))
                 })

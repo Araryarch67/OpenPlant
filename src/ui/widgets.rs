@@ -22,7 +22,7 @@ pub(crate) fn header(label: &'static str) -> Div {
         .px_3()
         .pt_2()
         .pb_1()
-        .text_size(px(11.))
+        .text_size(px(12.))
         .text_color(c(MUTED))
         .child(label)
 }

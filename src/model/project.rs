@@ -29,6 +29,11 @@ pub struct DiagramDoc {
     pub legend: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
+    /// Verbatim PlantUML for diagrams the canvas model cannot hold
+    /// (sequence, activity, state, ... or any line the parser skips).
+    /// When set it is the diagram: generated text and renders come from it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
 }
 
 impl DiagramDoc {
@@ -120,6 +125,7 @@ pub fn default_project() -> Project {
         note_side: None,
         note_of: None,
         style: None,
+        members: vec![],
     };
     let mut diagrams = BTreeMap::new();
     diagrams.insert(
@@ -139,10 +145,13 @@ pub fn default_project() -> Project {
                 kind: RelationKind::Association,
                 tool: None,
                 label: Some("places".into()),
+                from_mult: None,
+                to_mult: None,
             }],
             preamble: None,
             legend: None,
             title: None,
+            source: None,
         },
     );
     Project {

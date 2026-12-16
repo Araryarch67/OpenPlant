@@ -1,14 +1,17 @@
 //! AI diagram generator (OpenAI-compatible chat API; local Ollama or cloud).
 
 use crate::app::OpenPlant;
-use crate::plantuml::parse_plantuml;
+use crate::plantuml::generate_plantuml;
+use crate::services::renderer::{installed_jar, validate};
 use crate::services::settings::Settings;
 use crate::workbench::ToastKind;
 use gpui_kit::component::input::{InputState, TextareaState};
 use gpui_kit::*;
 use serde_json::{Value, json};
 
-pub const SYSTEM: &str = "You are a PlantUML generator. Reply with ONLY a PlantUML class diagram, no explanations, no markdown fences. Start with @startuml, end with @enduml. Use \"class Name\" lines and relations like \"A --> B : label\", \"A --|> B\", \"A o-- B\".";
+pub const MAX_STEPS: usize = 3;
+
+pub const SYSTEM: &str = "You are the diagram agent of OpenPlant, a UML editor that round-trips PlantUML. Reply with ONLY one PlantUML diagram from @startuml to @enduml: no prose, no markdown fences.";
 
 pub const EXAMPLES: &[&str] = &[
     "Online shop with customers, orders and products",
@@ -30,6 +33,10 @@ pub struct AiState {
     pub error: String,
     pub status: String,
     pub settings_open: bool,
+    /// Change the open diagram instead of starting a new one.
+    pub refine: bool,
+    /// One line per agent step, shown under the Generate button.
+    pub log: Vec<String>,
 }
 
 impl AiState {
@@ -69,6 +76,8 @@ impl AiState {
             error: String::new(),
             status: String::new(),
             settings_open: false,
+            refine: false,
+            log: vec![],
         }
     }
 }
@@ -121,6 +130,9 @@ impl OpenPlant {
         .detach();
     }
 
+    /// Agent loop: draft -> check (OpenPlant parser + real PlantUML) -> feed
+    /// the problems back -> fix, up to `MAX_STEPS` rounds. Each round is
+    /// logged in the AI tab; the best parseable draft lands on the canvas.
     pub fn ai_generate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let local = self.ai.local;
         let base = if local {
@@ -157,63 +169,160 @@ impl OpenPlant {
             cx.notify();
             return;
         }
+        let user = if self.ai.refine {
+            let current: String = generate_plantuml(self.wb.doc())
+                .lines()
+                .filter(|l| !l.trim_start().starts_with("' pos"))
+                .map(|l| format!("{l}\n"))
+                .collect();
+            format!(
+                "Current diagram:\n{current}\nChange it as follows and reply with the full updated diagram:\n{prompt}"
+            )
+        } else {
+            prompt
+        };
+        let jar = installed_jar(&self.settings);
         self.ai.busy = true;
         self.ai.error.clear();
         self.ai.status.clear();
+        self.ai.log.clear();
         cx.notify();
-        let task = cx.background_executor().spawn(async move {
-            let body = json!({
-                "model": model,
-                "temperature": 0.2,
-                "messages": [{"role": "system", "content": SYSTEM}, {"role": "user", "content": prompt}],
-            });
-            let mut req = ureq::post(&format!("{base}/chat/completions")).header("Content-Type", "application/json");
-            if !local && !key.is_empty() {
-                req = req.header("Authorization", &format!("Bearer {key}"));
-            }
-            let mut res = req.send_json(&body).map_err(|e| e.to_string())?;
-            let v: Value = res.body_mut().read_json().map_err(|e| e.to_string())?;
-            Ok::<String, String>(v["choices"][0]["message"]["content"].as_str().unwrap_or("").to_string())
-        });
+        let llm = Llm {
+            base,
+            key: (!local).then_some(key),
+            model,
+        };
         cx.spawn_in(window, async move |this, cx| {
-            let result = task.await;
+            let log = |cx: &mut AsyncWindowContext, line: String| {
+                let _ = this.update(cx, |this, cx| {
+                    this.ai.log.push(line);
+                    cx.notify();
+                });
+            };
+            let mut messages = vec![json!({"role": "system", "content": format!("{SYSTEM}\n{}", crate::plantuml::GUIDE)}), json!({"role": "user", "content": user})];
+            // (text, issues) of the best parseable draft so far.
+            let mut best: Option<(String, usize)> = None;
+            let mut failure = None;
+            for step in 1..=MAX_STEPS {
+                log(cx, format!("{step}. Drafting with {}…", llm.model));
+                let (l, m) = (llm.clone(), messages.clone());
+                let reply = match cx.background_executor().spawn(async move { l.chat(&m) }).await {
+                    Ok(r) => r,
+                    Err(e) => {
+                        failure = Some(e);
+                        break;
+                    }
+                };
+                let text = extract_plantuml(&reply);
+                let (t, j) = (text.clone(), jar.clone());
+                let issues = cx
+                    .background_executor()
+                    .spawn(async move { validate(&t, j.as_deref()) })
+                    .await;
+                if text.contains("@startuml")
+                    && best.as_ref().is_none_or(|(_, n)| issues.len() <= *n)
+                {
+                    best = Some((text.clone(), issues.len()));
+                }
+                if issues.is_empty() {
+                    log(cx, format!("{step}. Valid{}.", if jar.is_some() { " (checked by PlantUML)" } else { "" }));
+                    break;
+                }
+                log(cx, format!("{step}. {} issue(s): {}", issues.len(), issues.join(" | ")));
+                if step < MAX_STEPS {
+                    messages.push(json!({"role": "assistant", "content": reply}));
+                    messages.push(json!({"role": "user", "content": format!(
+                        "That diagram has problems:\n- {}\nFix them and reply with the full corrected diagram only.",
+                        issues.join("\n- ")
+                    )}));
+                }
+            }
+            let kind = match (&best, jar) {
+                (Some((t, _)), Some(j)) => {
+                    let t = t.clone();
+                    cx.background_executor()
+                        .spawn(async move { crate::services::renderer::diagram_type(&j, &t) })
+                        .await
+                }
+                _ => None,
+            };
             let _ = this.update_in(cx, |this, window, cx| {
                 this.ai.busy = false;
-                match result {
-                    Ok(content) => {
-                        let text = match (content.find("@startuml"), content.rfind("@enduml")) {
-                            (Some(a), Some(b)) if b > a => content[a..b + 7].to_string(),
-                            _ => content,
-                        };
-                        let parsed = parse_plantuml(&text);
-                        if parsed.shapes.is_empty() {
-                            this.ai.error = "AI returned no parseable classes.".into();
+                match (best, failure) {
+                    (Some((text, left)), _) => {
+                        let what = if this.wb.load_plantuml(&text, kind.as_deref()) {
+                            this.layout_if_unplaced(&text, window, cx);
+                            let d = this.wb.doc();
+                            format!("{} elements, {} relations", d.shapes.len(), d.relations.len())
                         } else {
-                            let (n, r) = (parsed.shapes.len(), parsed.relations.len());
-                            this.wb.replace_from_plantuml(parsed);
-                            this.pending_fit = true;
-                            this.ai.status = format!("Generated {n} classes, {r} relations.");
-                            this.toast(
-                                ToastKind::Success,
-                                format!("AI generated {n} classes."),
-                                window,
-                                cx,
-                            );
-                        }
+                            "a PlantUML text diagram".to_string()
+                        };
+                        this.pending_fit = true;
+                        this.ai.status = if left == 0 {
+                            format!("Generated {what}.")
+                        } else {
+                            format!("Generated {what} ({left} issue(s) left).")
+                        };
+                        this.toast(ToastKind::Success, format!("AI generated {what}."), window, cx);
                     }
-                    Err(e) => {
+                    (None, Some(e)) => {
                         this.ai.error = e.clone();
-                        this.toast(
-                            ToastKind::Error,
-                            format!("AI generate failed: {e}"),
-                            window,
-                            cx,
-                        );
+                        this.toast(ToastKind::Error, format!("AI generate failed: {e}"), window, cx);
                     }
+                    (None, None) => this.ai.error = "AI returned no parseable diagram.".into(),
                 }
                 cx.notify();
             });
         })
         .detach();
+    }
+}
+
+#[derive(Clone)]
+struct Llm {
+    base: String,
+    key: Option<String>,
+    model: String,
+}
+
+impl Llm {
+    fn chat(&self, messages: &[Value]) -> Result<String, String> {
+        let body = json!({"model": self.model, "temperature": 0.2, "messages": messages});
+        let mut req = ureq::post(&format!("{}/chat/completions", self.base))
+            .header("Content-Type", "application/json");
+        if let Some(k) = self.key.as_deref().filter(|k| !k.is_empty()) {
+            req = req.header("Authorization", &format!("Bearer {k}"));
+        }
+        let mut res = req.send_json(&body).map_err(|e| e.to_string())?;
+        let v: Value = res.body_mut().read_json().map_err(|e| e.to_string())?;
+        Ok(v["choices"][0]["message"]["content"]
+            .as_str()
+            .unwrap_or("")
+            .to_string())
+    }
+}
+
+/// The `@startuml ... @enduml` block of a reply (fences and prose dropped).
+pub(crate) fn extract_plantuml(reply: &str) -> String {
+    match (reply.find("@startuml"), reply.rfind("@enduml")) {
+        (Some(a), Some(b)) if b > a => reply[a..b + 7].to_string(),
+        _ => reply
+            .lines()
+            .filter(|l| !l.trim_start().starts_with("```"))
+            .collect::<Vec<_>>()
+            .join("\n"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    // Not `super::*`: gpui's `test` macro would shadow `#[test]`.
+    use super::extract_plantuml;
+
+    #[test]
+    fn extracts_block_from_chatty_reply() {
+        let r = "Sure!\n```plantuml\n@startuml\nclass A\n@enduml\n```\nDone.";
+        assert_eq!(extract_plantuml(r), "@startuml\nclass A\n@enduml");
+        assert_eq!(extract_plantuml("```\nclass A\n```"), "class A");
     }
 }

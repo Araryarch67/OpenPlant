@@ -39,34 +39,8 @@ impl OpenPlant {
                     cx,
                 );
             }
-            "file.export-svg" => {
-                let svg = crate::services::export::to_svg(wb.doc());
-                let name = format!("{}.svg", wb.doc().name);
-                return self.save_dialog(
-                    name,
-                    svg.into_bytes(),
-                    "SVG exported.",
-                    false,
-                    window,
-                    cx,
-                );
-            }
-            "file.export-png" => {
-                let name = format!("{}.png", wb.doc().name);
-                match crate::services::export::to_png(wb.doc()) {
-                    Ok(png) => {
-                        return self.save_dialog(name, png, "PNG exported.", false, window, cx);
-                    }
-                    Err(e) => {
-                        return self.toast(
-                            ToastKind::Error,
-                            format!("PNG export failed: {e}"),
-                            window,
-                            cx,
-                        );
-                    }
-                }
-            }
+            "file.export-svg" => return self.export_rendered(false, window, cx),
+            "file.export-png" => return self.export_rendered(true, window, cx),
             "app.quit" => cx.quit(),
             "window.minimize" => window.minimize_window(),
             "edit.undo" => {
@@ -149,6 +123,17 @@ impl OpenPlant {
             "view.navigator" => wb.show_navigator = !wb.show_navigator,
             "view.outline" => wb.show_minimap = !wb.show_minimap,
             "view.grid" => wb.show_grid = !wb.show_grid,
+            "view.zoom-in" | "view.zoom-out" | "view.reset" | "view.fit"
+                if self.showing_render() =>
+            {
+                let f = match id {
+                    "view.zoom-in" => 1.25,
+                    "view.zoom-out" => 0.8,
+                    _ => 0.0,
+                };
+                let (_, _, w, h) = self.render_bounds.get();
+                self.render_zoom_at(f, w / 2.0, h / 2.0);
+            }
             "view.zoom-in" => self.zoom_by(1.1),
             "view.zoom-out" => self.zoom_by(1.0 / 1.1),
             "view.reset" => self.reset_view(),

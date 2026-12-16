@@ -8,15 +8,13 @@ use gpui_kit::*;
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn paint_relation(
     r: &Relation,
-    a: &Shape,
-    b: &Shape,
+    route: &Route,
     xf: &Xf,
     selected: bool,
     editing: bool,
     window: &mut Window,
     cx: &mut App,
 ) {
-    let route = ortho_route(a, b);
     let pts: Vec<Point<Pixels>> = route.pts.iter().map(|(x, y)| xf.p(*x, *y)).collect();
     let k = xf.k;
     let color = if selected { c(BLUE) } else { c(EDGE) };
@@ -63,9 +61,27 @@ pub(crate) fn paint_relation(
             );
         }
     }
+    for (m, at_end) in [(&r.from_mult, false), (&r.to_mult, true)] {
+        if let Some(m) = m {
+            let (x, y) = route.end_label(at_end);
+            let fs = 12.5 * k;
+            text_line(
+                window,
+                cx,
+                m,
+                xf.sx(x),
+                xf.sy(y) - fs * 0.6,
+                fs,
+                c(0x333333),
+                "Space Grotesk",
+                false,
+                TAlign::Center,
+            );
+        }
+    }
     if let Some(label) = r.label.as_deref().filter(|_| !editing) {
         let label = label.replace("<<", "«").replace(">>", "»");
-        let fs = 12.0 * k;
+        let fs = 13.0 * k;
         let lx = xf.sx(route.label.0);
         let ly = xf.sy(route.label.1) - 6.0 * k - fs * 0.95;
         let wguess = label.chars().count() as f32 * fs * 0.55;
@@ -84,7 +100,7 @@ pub(crate) fn paint_relation(
             ly,
             fs,
             c(0x333333),
-            "Liberation Sans",
+            "Space Grotesk",
             false,
             TAlign::Center,
         );

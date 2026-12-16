@@ -27,6 +27,14 @@ impl OpenPlant {
                         )),
                     )
                     .child(
+                        button("puml-render", "Layout like PlantUML").on_click(cx.listener(
+                            |this, _, w, cx| {
+                                this.render_with_plantuml(true, w, cx);
+                                cx.notify();
+                            },
+                        )),
+                    )
+                    .child(
                         self.check_label(
                             "puml-auto",
                             self.puml_auto,
@@ -53,12 +61,22 @@ impl OpenPlant {
                     .child(div().text_color(c(MUTED)).child(self.puml_status.clone())),
             )
             .child(
-                div().font_family(MONO_FONT).text_size(px(15.5)).child(
-                    Textarea::new(&self.puml_input)
-                        .h(px(200.))
-                        .bg(c(INPUTBG))
-                        .border_color(c(LINE)),
-                ),
+                div()
+                    .flex()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .font_family(MONO_FONT)
+                            .text_size(px(15.5))
+                            .child(
+                                Textarea::new(&self.puml_input)
+                                    .h(px(200.))
+                                    .bg(c(INPUTBG))
+                                    .border_color(c(LINE)),
+                            ),
+                    ),
             )
             .into_any_element()
     }

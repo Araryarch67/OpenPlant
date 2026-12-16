@@ -26,6 +26,9 @@ pub(crate) fn arrow_kind(arrow: &str) -> RelationKind {
             RelationKind::Generalization
         };
     }
+    if arrow == ".." {
+        return RelationKind::NoteLink;
+    }
     if arrow.contains("..") {
         return RelationKind::Dependency;
     }
@@ -135,7 +138,7 @@ re!(TITLE, r"^(?:title|caption)\s+(.+)$");
 
 re!(
     PREAMBLE,
-    r"^(skinparam|header|footer|hide|allow_mixing|left to right direction|top to bottom direction)\b"
+    r"^(skinparam|header|footer|hide|show|allow_mixing|allowmixing|!theme|left to right direction|top to bottom direction)\b"
 );
 
 re!(
@@ -157,6 +160,12 @@ re!(NOTE_SINGLE, r"^(left|right|top|bottom)\s*:\s*(.+)$");
 re!(STEREO, r"<<\s*([^<>]+?)\s*>>");
 
 re!(OPEN_BRACE_END, r"\{\s*$");
+
+// `A "1" -->` / `--> "*" B`: multiplicity next to the arrow.
+re!(MULT_LEFT, r#"^(.*\S)\s+"([^"]*)"\s*$"#);
+re!(MULT_RIGHT, r#"^"([^"]*)"\s+(\S.*)$"#);
+
+re!(MEMBER_LINE, r"^([A-Za-z_][\w]*)\s*:\s*(.+)$");
 
 pub(crate) fn strip_quotes(tok: &str) -> String {
     let t = tok.trim();

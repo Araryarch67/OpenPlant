@@ -13,6 +13,7 @@ pub(crate) struct Parser {
     pub(crate) parent_of: HashMap<String, String>,
     pub(crate) children_of: HashMap<String, Vec<String>>,
     pub(crate) note_targets: Vec<(String, Side, String)>,
+    pub(crate) skipped: Vec<String>,
 }
 
 impl Parser {
@@ -53,6 +54,7 @@ impl Parser {
             note_side: None,
             note_of: None,
             style: None,
+            members: vec![],
         });
         id
     }
@@ -70,6 +72,33 @@ impl Parser {
     }
 }
 
+/// Lines of a `{ ... }` class body up to its closing `}`; separators
+/// (`--`, `==`, `..`, `__`) and comments are dropped.
+fn take_body(lines: &[&str], idx: &mut usize) -> Vec<String> {
+    let mut out = vec![];
+    while *idx < lines.len() {
+        let l = lines[*idx].trim();
+        *idx += 1;
+        if l == "}" {
+            break;
+        }
+        let separator = !l.is_empty() && l.chars().all(|c| "-=._ ".contains(c));
+        if l.is_empty() || separator || l.starts_with('\'') {
+            continue;
+        }
+        out.push(l.to_string());
+    }
+    out
+}
+
+impl Parser {
+    fn add_members(&mut self, id: &str, members: Vec<String>) {
+        if let Some(s) = self.shapes.iter_mut().find(|s| s.id == id) {
+            s.members.extend(members);
+        }
+    }
+}
+
 pub fn parse_plantuml(text: &str) -> ParsedDiagram {
     let mut p = Parser {
         shapes: vec![],
@@ -80,6 +109,7 @@ pub fn parse_plantuml(text: &str) -> ParsedDiagram {
         parent_of: HashMap::new(),
         children_of: HashMap::new(),
         note_targets: vec![],
+        skipped: vec![],
     };
     let mut title: Option<String> = None;
     let mut title_text: Option<String> = None;
@@ -192,9 +222,18 @@ pub fn parse_plantuml(text: &str) -> ParsedDiagram {
         if let Some(c) = ABSTRACT.captures(line) {
             if let Some((name, alias)) = parse_decl_rest(&c[1]) {
                 let key = alias.clone().unwrap_or(name.clone());
-                if !p.index.contains_key(&key) {
-                    let id = p.ensure(&name, ShapeKind::Class, alias.as_deref(), "Abstract Class");
-                    p.track_parent(&id);
+                let id = match p.index.get(&key) {
+                    Some(id) => id.clone(),
+                    None => {
+                        let id =
+                            p.ensure(&name, ShapeKind::Class, alias.as_deref(), "Abstract Class");
+                        p.track_parent(&id);
+                        id
+                    }
+                };
+                if OPEN_BRACE_END.is_match(line) {
+                    let body = take_body(&lines, &mut idx);
+                    p.add_members(&id, body);
                 }
             }
             continue;
@@ -257,6 +296,12 @@ pub fn parse_plantuml(text: &str) -> ParsedDiagram {
                 let key = alias.clone().unwrap_or(name.clone());
                 let is_new = !p.index.contains_key(&key);
                 let id = p.ensure(&name, kind, alias.as_deref(), &tool);
+                let has_body = OPEN_BRACE_END.is_match(line)
+                    && matches!(kind, ShapeKind::Class | ShapeKind::Interface);
+                if has_body {
+                    let body = take_body(&lines, &mut idx);
+                    p.add_members(&id, body);
+                }
                 if is_new {
                     p.track_parent(&id);
                     if opens {
@@ -269,12 +314,18 @@ pub fn parse_plantuml(text: &str) -> ParsedDiagram {
             continue;
         }
 
+        let mut matched = false;
         for arrow in REL_ARROWS {
             let Some(at) = line.find(arrow) else { continue };
             if at == 0 {
                 continue;
             }
-            let raw_left = &line[..at];
+            let mut raw_left = &line[..at];
+            let mut from_mult = None;
+            if let Some(c) = MULT_LEFT.captures(raw_left) {
+                from_mult = Some(c[2].to_string());
+                raw_left = c.get(1).unwrap().as_str();
+            }
             let left = strip_wrapper(&strip_quotes(raw_left));
             let mut right_part = line[at + arrow.len()..].trim().to_string();
             let mut label = None;
@@ -282,6 +333,11 @@ pub fn parse_plantuml(text: &str) -> ParsedDiagram {
                 let l = right_part[colon + 1..].trim().to_string();
                 label = (!l.is_empty()).then_some(l);
                 right_part = right_part[..colon].trim().to_string();
+            }
+            let mut to_mult = None;
+            if let Some(c) = MULT_RIGHT.captures(&right_part.clone()) {
+                to_mult = Some(c[1].to_string());
+                right_part = c[2].to_string();
             }
             let raw_right = right_part.clone();
             let right = strip_wrapper(&strip_quotes(&raw_right));
@@ -305,10 +361,10 @@ pub fn parse_plantuml(text: &str) -> ParsedDiagram {
                 Some(id) => id.clone(),
                 None => p.ensure(&right, gt, None, tt),
             };
-            let (ff, tt) = if arrow.starts_with('<') {
-                (to, from)
+            let (ff, tt, from_mult, to_mult) = if arrow.starts_with('<') {
+                (to, from, to_mult, from_mult)
             } else {
-                (from, to)
+                (from, to, from_mult, to_mult)
             };
             p.relations.push(Relation {
                 id: nid("r"),
@@ -317,8 +373,22 @@ pub fn parse_plantuml(text: &str) -> ParsedDiagram {
                 kind: arrow_kind(arrow),
                 tool: None,
                 label,
+                from_mult,
+                to_mult,
             });
+            matched = true;
             break;
+        }
+        // `Name : member` adds one member to a declared class.
+        if !matched
+            && let Some(c) = MEMBER_LINE.captures(line)
+            && let Some(id) = p.index.get(&c[1]).cloned()
+        {
+            p.add_members(&id, vec![c[2].trim().to_string()]);
+            matched = true;
+        }
+        if !matched {
+            p.skipped.push(line.to_string());
         }
     }
 
@@ -331,6 +401,7 @@ pub fn parse_plantuml(text: &str) -> ParsedDiagram {
         .map(|(k, v)| (v.clone(), k.clone()))
         .collect();
     for sh in &mut p.shapes {
+        sh.fit_members();
         if let Some(pid) = p.parent_of.get(&sh.id) {
             sh.parent_id = Some(pid.clone());
         }
@@ -353,5 +424,6 @@ pub fn parse_plantuml(text: &str) -> ParsedDiagram {
         title_text,
         preamble,
         legend,
+        skipped: p.skipped,
     }
 }

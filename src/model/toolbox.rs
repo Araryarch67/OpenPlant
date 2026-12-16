@@ -89,25 +89,49 @@ pub const TOOL_GROUPS: &[ToolGroup] = &[
     },
 ];
 
+/// Diagram kinds the toolbox and PlantUML round-trip actually support.
 pub const DIAGRAM_KINDS: &[&str] = &[
     "Class Diagram",
-    "Package Diagram",
-    "Object Diagram",
-    "Composite Structure Diagram",
+    "Use Case Diagram",
     "Component Diagram",
     "Deployment Diagram",
-    "Use Case Diagram",
+    "Package Diagram",
+    "Object Diagram",
     "Sequence Diagram",
-    "Communication Diagram",
-    "Timing Diagram",
-    "Interaction Overview Diagram",
-    "Statechart Diagram",
     "Activity Diagram",
-    "Profile Diagram",
-    "ER Diagram",
-    "Flowchart Diagram",
-    "Mindmap Diagram",
+    "State Diagram",
+    "Timing Diagram",
 ];
+
+/// Diagram kinds edited as PlantUML text (rendered by plantuml.jar), with
+/// the starter script a new one gets. Canvas kinds return `None`.
+pub fn text_template(kind: &str) -> Option<&'static str> {
+    Some(match kind {
+        "Sequence" => {
+            "@startuml\nactor User\nparticipant \"Web App\" as App\ndatabase DB\n\nUser -> App : login(user, pass)\nactivate App\nApp -> DB : find user\nDB --> App : user\nalt valid password\n  App --> User : welcome\nelse wrong password\n  App --> User : error\nend\ndeactivate App\n@enduml\n"
+        }
+        "Activity" => {
+            "@startuml\nstart\n:Receive order;\nif (In stock?) then (yes)\n  :Ship order;\nelse (no)\n  :Back-order;\nendif\n:Send invoice;\nstop\n@enduml\n"
+        }
+        "State" => {
+            "@startuml\n[*] --> Idle\nIdle --> Running : start\nRunning --> Paused : pause\nPaused --> Running : resume\nRunning --> Idle : stop\nRunning --> [*] : finish\n@enduml\n"
+        }
+        "Timing" => {
+            "@startuml\nrobust \"Web Browser\" as WB\nconcise \"Web User\" as WU\n\n@0\nWU is Idle\nWB is Idle\n\n@100\nWU is Waiting\nWB is Processing\n\n@300\nWB is Waiting\n@enduml\n"
+        }
+        _ => return None,
+    })
+}
+
+/// Toolbox group (index into `TOOL_GROUPS`) that fits a diagram kind.
+pub fn tool_group_for(kind: &str) -> usize {
+    match kind {
+        "Use Case" => 1,
+        "Package" => 2,
+        "Component" | "Deployment" => 3,
+        _ => 0,
+    }
+}
 
 pub fn edge_kind(label: &str) -> Option<RelationKind> {
     Some(match label {
@@ -130,12 +154,14 @@ pub fn is_edge_tool(label: &str) -> bool {
 pub fn shape_kind(label: &str) -> ShapeKind {
     match label {
         "Interface" => ShapeKind::Interface,
-        "Object" | "Rectangle" | "Queue" | "Cloud" | "Node" | "Artifact" => ShapeKind::Box,
+        "Object" | "Rectangle" | "Queue" | "Cloud" | "Node" | "Artifact" | "Storage" => {
+            ShapeKind::Box
+        }
         "Actor" => ShapeKind::Actor,
         "Usecase" => ShapeKind::Usecase,
         "Package" | "Folder" | "Frame" => ShapeKind::Package,
         "Component" => ShapeKind::Component,
-        "Database" | "Storage" => ShapeKind::Database,
+        "Database" => ShapeKind::Database,
         "Note" => ShapeKind::Note,
         _ => ShapeKind::Class,
     }

@@ -35,7 +35,7 @@ impl OpenPlant {
                     .child(
                         div()
                             .ml_auto()
-                            .text_size(px(11.))
+                            .text_size(px(12.))
                             .text_color(c(MUTED))
                             .child(c_.id),
                     )

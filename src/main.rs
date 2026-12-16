@@ -4,6 +4,7 @@
 mod app;
 mod canvas;
 mod commands;
+mod mcp;
 mod model;
 mod plantuml;
 mod services;
@@ -16,6 +17,9 @@ mod workbench;
 use gpui_kit::*;
 
 fn main() {
+    if std::env::args().nth(1).as_deref() == Some("--mcp") {
+        return mcp::serve();
+    }
     let file = std::env::args().nth(1).map(std::path::PathBuf::from);
     gpui_kit::application()
         .with_assets(gpui_kit::assets::Assets)
@@ -24,15 +28,17 @@ fn main() {
             theme::apply(cx);
             commands::bind_keys(cx);
             let bounds = Bounds::centered(None, size(px(1600.), px(900.)), cx);
+            // Custom title bar: the menu bar is drawn in it (ui/menubar.rs).
+            use gpui_kit::component::TitleBar;
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 titlebar: Some(TitlebarOptions {
                     title: Some("OpenPlant".into()),
-                    ..Default::default()
+                    ..TitleBar::title_bar_options()
                 }),
                 app_id: Some("openplant".into()),
                 window_min_size: Some(size(px(900.), px(560.))),
-                ..Default::default()
+                ..TitleBar::window_options()
             };
             gpui_kit::open_window(options, cx, |window, cx| {
                 cx.new(|cx| {

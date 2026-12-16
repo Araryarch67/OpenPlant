@@ -24,6 +24,7 @@ impl Workbench {
             note_side: None,
             note_of: None,
             style: None,
+            members: vec![],
         };
         let id = shape.id.clone();
         self.project.active_mut().shapes.push(shape);
@@ -47,6 +48,8 @@ impl Workbench {
             kind,
             tool: Some(tool.into()),
             label: None,
+            from_mult: None,
+            to_mult: None,
         };
         let id = rel.id.clone();
         self.project.active_mut().relations.push(rel);
@@ -54,6 +57,68 @@ impl Workbench {
         self.selected_shapes.clear();
         self.selected_relations = vec![id];
         true
+    }
+
+    /// New shape of `tool` centred at (cx, cy), connected from `from`; one
+    /// undo step for both.
+    pub fn add_connected(
+        &mut self,
+        from: &str,
+        tool: &str,
+        cx: f32,
+        cy: f32,
+        edge: &str,
+    ) -> String {
+        let (w, h) = toolbox::default_size(toolbox::shape_kind(tool));
+        let id = self.add_shape(tool, cx - w / 2.0, cy - h / 2.0, None);
+        self.add_relation(from, &id, edge);
+        // add_relation's snapshot already holds the new shape: drop it so
+        // undo removes shape and relation together.
+        self.undo.pop();
+        self.select_shapes(vec![id.clone()]);
+        id
+    }
+
+    /// Members from editor text (one per line, blanks dropped). The caller
+    /// checkpoints once per editing session.
+    pub fn set_members(&mut self, id: &str, text: &str) {
+        let members: Vec<String> = text
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .map(String::from)
+            .collect();
+        if let Some(s) = self
+            .project
+            .active_mut()
+            .shapes
+            .iter_mut()
+            .find(|s| s.id == id)
+            && s.members != members
+        {
+            s.members = members;
+            s.fit_members();
+            self.touch();
+        }
+    }
+
+    /// Relation kind that fits two shapes: note link for notes, plain
+    /// association in use case diagrams, directed association otherwise.
+    pub fn default_edge(&self, a: &str, b: &str) -> &'static str {
+        let kinds: Vec<ShapeKind> = [a, b]
+            .iter()
+            .filter_map(|id| self.doc().shape(id).map(|s| s.kind()))
+            .collect();
+        if kinds.contains(&ShapeKind::Note) {
+            "Note Link"
+        } else if kinds
+            .iter()
+            .any(|k| matches!(k, ShapeKind::Actor | ShapeKind::Usecase))
+        {
+            "Association"
+        } else {
+            "Directed Association"
+        }
     }
 
     /// Move a set of shapes (and their contained children) by a delta,
@@ -144,6 +209,21 @@ impl Workbench {
         }
         if self.project.root.id == id {
             self.project.name = name.to_string();
+        }
+        self.touch();
+    }
+
+    /// Change kind (edge tool label) or an end's multiplicity ("" clears).
+    pub fn edit_relation(&mut self, id: &str, f: impl FnOnce(&mut Relation)) {
+        self.checkpoint();
+        if let Some(r) = self
+            .project
+            .active_mut()
+            .relations
+            .iter_mut()
+            .find(|r| r.id == id)
+        {
+            f(r);
         }
         self.touch();
     }

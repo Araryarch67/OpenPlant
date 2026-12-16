@@ -78,7 +78,7 @@ pub const DEFAULT_STROKE: &str = "#777777";
 
 pub const DEFAULT_TEXT: &str = "#111111";
 
-pub const DEFAULT_FONT: &str = "Arial, sans-serif";
+pub const DEFAULT_FONT: &str = "Space Grotesk, sans-serif";
 
 pub const DEFAULT_FONT_SIZE: f32 = 14.0;
 
@@ -105,9 +105,92 @@ pub struct Shape {
     pub note_of: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub style: Option<ShapeStyle>,
+    /// Class members, one per line: attributes, or operations (with `(`),
+    /// split into compartments the way PlantUML does.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub members: Vec<String>,
+}
+
+/// Height of one member row in a class box.
+pub const MEMBER_ROW: f32 = 18.0;
+
+/// Geometry of a class box: separator lines and where things go.
+pub struct ClassBox<'a> {
+    pub stereotype: Option<&'static str>,
+    pub name_baseline: f32,
+    pub sep1: f32,
+    pub sep2: f32,
+    pub attrs: Vec<&'a str>,
+    pub ops: Vec<&'a str>,
+    pub min_h: f32,
+    pub min_w: f32,
 }
 
 impl Shape {
+    /// «stereotype» drawn above the name of class-family shapes.
+    pub fn stereotype(&self) -> Option<&'static str> {
+        match self.tool.as_deref() {
+            Some("Interface") => Some("interface"),
+            Some("Enumeration") => Some("enumeration"),
+            Some("Annotation") => Some("annotation"),
+            Some("Abstract Class") => Some("abstract"),
+            _ => None,
+        }
+    }
+
+    pub fn class_box(&self) -> ClassBox<'_> {
+        let stereotype = self.stereotype();
+        let lines = self.label.split('\n').count() as f32;
+        let top = if stereotype.is_some() { 14.0 } else { 0.0 };
+        let sep1 = 30.0 + top + (lines - 1.0) * 15.0;
+        let (attrs, ops): (Vec<&str>, Vec<&str>) = self
+            .members
+            .iter()
+            .map(String::as_str)
+            .partition(|m| !m.contains('('));
+        let block = |n: usize| {
+            if n == 0 {
+                10.0
+            } else {
+                n as f32 * MEMBER_ROW + 8.0
+            }
+        };
+        let sep2 = if self.members.is_empty() {
+            (self.h - 28.0).max(sep1 + 10.0)
+        } else {
+            sep1 + block(attrs.len())
+        };
+        let longest = self
+            .members
+            .iter()
+            .map(|m| m.chars().count())
+            .chain(self.label.split('\n').map(|l| l.chars().count()))
+            .chain(stereotype.map(|s| s.len() + 2))
+            .max()
+            .unwrap_or(0);
+        ClassBox {
+            stereotype,
+            name_baseline: 20.0 + top,
+            sep1,
+            sep2,
+            min_h: sep2 + block(ops.len()),
+            min_w: (longest as f32 * 8.2 + 24.0).max(120.0),
+            attrs,
+            ops,
+        }
+    }
+
+    /// Grow a class box so its members fit (never shrinks).
+    pub fn fit_members(&mut self) {
+        if matches!(self.kind(), ShapeKind::Class | ShapeKind::Interface)
+            && (!self.members.is_empty() || self.stereotype().is_some())
+        {
+            let b = self.class_box();
+            let (w, h) = (b.min_w, b.min_h);
+            self.w = self.w.max(w);
+            self.h = self.h.max(h);
+        }
+    }
     pub fn kind(&self) -> ShapeKind {
         self.kind.unwrap_or(ShapeKind::Class)
     }

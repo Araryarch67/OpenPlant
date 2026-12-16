@@ -1,5 +1,5 @@
-//! Side-effecting services: AI requests, export, persisted settings.
+//! Side-effecting services: AI requests, PlantUML rendering, persisted settings.
 
 pub(crate) mod ai;
-pub(crate) mod export;
+pub(crate) mod renderer;
 pub(crate) mod settings;
