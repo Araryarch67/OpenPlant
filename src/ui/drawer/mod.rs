@@ -8,7 +8,7 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::*;
 
 impl OpenPlant {
-    pub(crate) fn drawer(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn drawer(&self, cx: &mut Context<Self>) -> AnyElement {
         let tab = self.wb.bottom_tab.clone().unwrap_or_default();
         let title = match tab.as_str() {
             "ext" => "EXTENSIONS",
@@ -66,7 +66,7 @@ impl OpenPlant {
                 gate("puml", "PlantUML Script", b, self, cx)
             }
             "ai" => {
-                let b = self.ai_tab(window, cx);
+                let b = self.ai_tab(cx);
                 gate("ai", "AI Diagram Generator", b, self, cx)
             }
             _ => div().into_any_element(),

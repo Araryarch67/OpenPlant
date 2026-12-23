@@ -42,7 +42,7 @@ impl Render for OpenPlant {
             .wb
             .bottom_tab
             .is_some()
-            .then(|| self.drawer(window, cx));
+            .then(|| self.drawer(cx));
         let status = self.statusbar(cx);
         let backdrop = self.any_popup().then(|| {
             div()
