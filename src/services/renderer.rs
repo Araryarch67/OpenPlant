@@ -230,15 +230,26 @@ static DEFS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?s)<defs>.*?</defs
 static FONT_GROUP: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r#"<g font-family="[^>]*>"#).unwrap());
 static LINK: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"(?s)<g class="link"[^>]*data-source-line="(\d+)"[^>]*>(.*?)</g>"#).unwrap()
+    Regex::new(r#"(?s)<g class="link"([^>]*)>(.*?)</g>"#).unwrap()
 });
 static LINK_PART: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"<(path|polygon|text)\b([^>]*)>([^<]*)").unwrap());
 
-/// Every line of PlantUML's SVG, keyed `link:N` by its source line. The
-/// ends are not filled in: the caller knows which shapes they are.
-pub fn links(svg: &str) -> HashMap<String, DrawnLink> {
-    let mut out = HashMap::new();
+/// A line in PlantUML's SVG, not yet matched to a relation.
+struct SvgLink {
+    /// `link:N`, by source line. Only Graphviz layouts have it, not the
+    /// built-in one PlantUML falls back to without Graphviz.
+    key: Option<String>,
+    /// SVG ids of the two ends.
+    ends: [String; 2],
+    /// Order in the source.
+    nth: u32,
+    link: DrawnLink,
+}
+
+/// Every line of PlantUML's SVG, in source order.
+fn links(svg: &str) -> Vec<SvgLink> {
+    let mut out = vec![];
     for g in LINK.captures_iter(svg) {
         let mut link = DrawnLink::default();
         for e in LINK_PART.captures_iter(&g[2]) {
@@ -284,9 +295,20 @@ pub fn links(svg: &str) -> HashMap<String, DrawnLink> {
             }
         }
         if link.path.len() >= 4 {
-            out.insert(format!("link:{}", &g[1]), link);
+            let head: HashMap<&str, &str> = ATTR
+                .captures_iter(g.get(1).unwrap().as_str())
+                .map(|c| (c.get(1).unwrap().as_str(), c.get(2).unwrap().as_str()))
+                .collect();
+            let get = |k: &str| head.get(k).copied().unwrap_or("");
+            out.push(SvgLink {
+                key: head.get("data-source-line").map(|n| format!("link:{n}")),
+                ends: [get("data-entity-1").into(), get("data-entity-2").into()],
+                nth: get("id").trim_start_matches("lnk").parse().unwrap_or(0),
+                link,
+            });
         }
     }
+    out.sort_by_key(|l| l.nth);
     out
 }
 
@@ -297,6 +319,21 @@ pub fn drawn_links(
     keys: &HashMap<String, String>,
 ) -> Vec<(String, DrawnLink)> {
     let (placed, mut links) = (parse_layout(svg), links(svg));
+    let uids: HashMap<String, String> = groups(svg)
+        .into_iter()
+        .filter_map(|(key, _, g)| {
+            let head = &g[..g.find('>')?];
+            let id = ATTR.captures_iter(head).find(|c| &c[1] == "id")?;
+            Some((key, id[2].to_string()))
+        })
+        .collect();
+    // Several lines between the same two shapes pair up in source order.
+    let line = |r: &&Relation| {
+        let key = keys.get(&r.id).and_then(|k| k.strip_prefix("link:"));
+        key.and_then(|n| n.parse::<usize>().ok())
+    };
+    let mut relations: Vec<&Relation> = relations.iter().collect();
+    relations.sort_by_key(line);
     let at = |id: &String| {
         let p = placed.get(keys.get(id)?)?;
         Some([p.x, p.y, p.w, p.h])
@@ -306,9 +343,19 @@ pub fn drawn_links(
         dx.hypot((r[1] - y).max(y - r[1] - r[3]).max(0.0))
     };
     relations
-        .iter()
+        .into_iter()
         .filter_map(|r| {
-            let mut link = links.remove(keys.get(&r.id)?)?;
+            let key = keys.get(&r.id)?;
+            let uid = |id: &String| uids.get(keys.get(id)?);
+            let ends = (uid(&r.from), uid(&r.to));
+            let i = links.iter().position(|l| match &l.key {
+                Some(k) => k == key,
+                None => {
+                    let [a, b] = [Some(&l.ends[0]), Some(&l.ends[1])];
+                    ends == (a, b) || ends == (b, a)
+                }
+            })?;
+            let mut link = links.remove(i).link;
             let (a, b) = (at(&r.from)?, at(&r.to)?);
             let (first, last) = (link.path[0], *link.path.last()?);
             if gap(first, &a) + gap(last, &b) > gap(first, &b) + gap(last, &a) {
@@ -532,24 +579,32 @@ mod tests {
         let jar = installed_jar(&Settings::default());
         assert!(validate(&text, jar.as_deref()).is_empty());
         if let Some(jar) = jar {
-            let placed = parse_layout(&render_svg(&jar, &text).unwrap());
-            let missing: Vec<_> = doc
-                .shapes
-                .iter()
-                .filter(|s| !placed.contains_key(&keys[&s.id]))
-                .map(|s| (&keys[&s.id], s.kind()))
-                .collect();
-            assert!(missing.is_empty(), "{missing:?}");
-            assert_eq!(apply_layout(&mut doc, &keys, &placed), doc.shapes.len());
-            // Notes swallow their own link; every other line has a drawing.
-            let svg = render_svg(&jar, &text).unwrap();
-            let drawn = drawn_links(&svg, &doc.relations, &keys);
-            let plain = doc.relations.iter().filter(|r| r.kind != RelationKind::NoteLink);
-            assert!(drawn.len() >= plain.count(), "{}", drawn.len());
-            for (id, link) in &drawn {
-                let r = doc.relations.iter().find(|r| &r.id == id).unwrap();
-                let (a, b) = (doc.shape(&r.from).unwrap(), doc.shape(&r.to).unwrap());
-                assert!(link.bent(a, b).is_some());
+            // With Graphviz (where installed) and with PlantUML's own layout.
+            for engine in ["", "!pragma layout smetana\n"] {
+                let text = text.replace("@enduml", &format!("{engine}@enduml"));
+                let placed = parse_layout(&render_svg(&jar, &text).unwrap());
+                let missing: Vec<_> = doc
+                    .shapes
+                    .iter()
+                    .filter(|s| !placed.contains_key(&keys[&s.id]))
+                    .map(|s| (&keys[&s.id], s.kind()))
+                    .collect();
+                assert!(missing.is_empty(), "{missing:?}");
+                assert_eq!(apply_layout(&mut doc, &keys, &placed), doc.shapes.len());
+                // Notes swallow their own link; every other line has a drawing.
+                let svg = render_svg(&jar, &text).unwrap();
+                let drawn = drawn_links(&svg, &doc.relations, &keys);
+                let plain = doc.relations.iter().filter(|r| r.kind != RelationKind::NoteLink);
+                let lost: Vec<_> = plain
+                    .filter(|r| !drawn.iter().any(|(id, _)| *id == r.id))
+                    .map(|r| (&keys[&r.from], &keys[&r.to], &keys[&r.id]))
+                    .collect();
+                assert!(lost.is_empty(), "{engine}{lost:?}");
+                for (id, link) in &drawn {
+                    let r = doc.relations.iter().find(|r| &r.id == id).unwrap();
+                    let (a, b) = (doc.shape(&r.from).unwrap(), doc.shape(&r.to).unwrap());
+                    assert!(link.bent(a, b).is_some());
+                }
             }
         }
     }
