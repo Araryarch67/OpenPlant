@@ -162,6 +162,8 @@ pub fn default_project() -> Project {
                 label: Some("places".into()),
                 from_mult: None,
                 to_mult: None,
+                arrow: None,
+                drawn: None,
             }],
             preamble: None,
             legend: None,

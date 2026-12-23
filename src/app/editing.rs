@@ -14,10 +14,22 @@ impl OpenPlant {
                 .iter()
                 .find(|r| &r.id == id)
                 .map(|r| r.label.clone().unwrap_or_default()),
+            EditTarget::NewMember(..) => Some(String::new()),
+            EditTarget::Sequence(line, key) => {
+                self.seq().and_then(|s| Some(s.label(s.item(*line, key)?)))
+            }
         };
         let Some(text) = text else { return };
-        let input =
-            cx.new(|cx| InputState::new(window, cx).default_value(text.replace('\n', "\\n")));
+        let hint = match &target {
+            EditTarget::NewMember(_, true) => "+name(): Type",
+            EditTarget::NewMember(_, false) => "+name: Type",
+            _ => "",
+        };
+        let input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .default_value(text.replace('\n', "\\n"))
+                .placeholder(hint)
+        });
         let sub = cx.subscribe_in(
             &input,
             window,
@@ -43,11 +55,24 @@ impl OpenPlant {
             return;
         };
         let value = ed.input.read(cx).value().to_string().replace("\\n", "\n");
+        if value.trim().is_empty() && !matches!(ed.target, EditTarget::Relation(_) | EditTarget::Sequence(..)) {
+            window.focus(&self.canvas_focus, cx);
+            return cx.notify();
+        }
+        if let EditTarget::Sequence(line, key) = &ed.target {
+            self.seq_set_label((*line, key), &value, window, cx);
+            window.focus(&self.canvas_focus, cx);
+            return cx.notify();
+        }
         self.wb.checkpoint();
         match &ed.target {
-            EditTarget::Shape(id) if !value.trim().is_empty() => self.wb.rename_node(id, &value),
+            EditTarget::Sequence(..) => {}
+            EditTarget::Shape(id) => self.wb.rename_node(id, &value),
             EditTarget::Relation(id) => self.wb.set_relation_label(id, &value),
-            _ => {}
+            EditTarget::NewMember(id, method) => {
+                let call = if *method && !value.contains('(') { "()" } else { "" };
+                self.wb.add_member(id, &format!("{value}{call}"));
+            }
         }
         window.focus(&self.canvas_focus, cx);
         cx.notify();

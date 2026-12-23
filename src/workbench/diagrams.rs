@@ -54,11 +54,12 @@ impl Workbench {
     /// Open the toolbox group that fits the active diagram, fold the other
     /// shape groups (Note stays as the user left it).
     pub fn focus_toolbox(&mut self) {
+        self.active_tool = "Select".into();
         let g = crate::model::toolbox::tool_group_for(&self.doc().kind);
         let last = self.open_groups.len().saturating_sub(1);
         for (i, open) in self.open_groups.iter_mut().enumerate() {
             if i != last {
-                *open = i == g;
+                *open = i == g || self.project.active().kind == "Sequence";
             }
         }
     }
@@ -137,6 +138,13 @@ impl Workbench {
         self.touch();
     }
 
+    /// An edit to a text diagram.
+    pub fn set_source(&mut self, text: String) {
+        self.checkpoint();
+        self.project.active_mut().source = Some(text);
+        self.touch();
+    }
+
     /// Keeps `text` verbatim as the diagram (nothing the canvas can't hold
     /// gets dropped); plantuml.jar renders it.
     /// `kind`: the diagram kind to show for it (e.g. "Sequence").
@@ -159,6 +167,7 @@ impl Workbench {
             self.rename_node(&did, &t);
         }
         self.sync_nodes();
+        self.focus_toolbox();
         self.select_none();
         self.touch();
     }

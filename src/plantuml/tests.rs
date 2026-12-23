@@ -83,6 +83,10 @@ fn notes_attach_and_positions_round_trip() {
         .unwrap();
     assert_eq!(n.note_of.as_deref(), Some(r.id.as_str()));
     assert_eq!(n.label, "hello");
+    // Without any package too.
+    let p = parse_plantuml("@startuml\nclass A\nnote left of A : hi\n@enduml");
+    let n = &p.shapes[1];
+    assert_eq!((n.note_of.as_ref(), n.note_side), (Some(&p.shapes[0].id), Some(Side::Left)));
 }
 
 #[test]
@@ -147,17 +151,16 @@ fn relation_multiplicities_round_trip() {
 #[test]
 fn unsupported_lines_are_never_dropped() {
     for t in [
-        "class A extends B",
+        "class A extends B<T>",
         "class A #red",
         "class A <<X>> <<Y>>",
         "class A { x }",
-        "class Foo<T>",
-        "class com.x.Y",
-        "interface I extends J {\n+a()\n}",
         "usecase U {\n}",
         "A::x --> B::y",
-        "com.x.Y --> Z",
+        "A -[hidden]-> B",
+        "A <--> B",
         "note right : last",
+        "note right of Nobody : hi",
         "class A\n@enduml\n@startuml\nclass B",
     ] {
         let p = parse_plantuml(&format!("@startuml\n{t}\n@enduml"));
@@ -195,10 +198,69 @@ OI *-- "2" Base"##;
     }
     assert!(text.contains("' my comment"));
     assert!(text.contains("note right of OI #fefce8"), "{text}");
-    assert!(text.contains("Base o-- B"), "diamond stays at Base: {text}");
+    assert!(text.contains("B --o Base"), "diamond stays at Base: {text}");
     let jar = crate::services::renderer::installed_jar(&Default::default());
     let issues = crate::services::renderer::validate(&text, jar.as_deref());
     assert!(issues.is_empty(), "{issues:?}\n{text}");
+}
+
+/// Inheritance, generics, package paths and steered arrows become shapes,
+/// and what is written back is the same diagram to PlantUML.
+#[test]
+fn inheritance_generics_and_paths_reach_the_canvas() {
+    let src = "@startuml
+class com.shop.Order<T extends Item> extends Base implements Serializable, Comparable {
+  -total: Money
+}
+interface List<T>
+interface Deque extends List {}
+class \"Foo v1.2\" as FB
+abstract class Base<K, V>
+package com.shop {
+class Item
+}
+namespace net {
+class Order
+}
+com.shop.Order \"1\" -left-> \"*\" com.shop.Item : has
+com.shop.Order -[#red,dashed]-> net.Order
+FB ..> com.shop.Item
+Deque <|-- FB
+Base : - spaced: int
+@enduml";
+    let p = parse_plantuml(src);
+    assert!(p.skipped.is_empty(), "{:?}", p.skipped);
+    let label = |id: &str| p.shapes.iter().find(|s| s.id == id).unwrap().label.clone();
+    let mut names: Vec<String> = p.shapes.iter().map(|s| s.label.clone()).collect();
+    names.sort();
+    let want = [
+        "Base<K, V>", "Comparable", "Deque", "Foo v1.2", "Item", "List<T>", "Order",
+        "Order<T extends Item>", "Serializable", "com", "net", "shop",
+    ];
+    assert_eq!(names, want);
+    let base = p.shapes.iter().find(|s| s.label.starts_with("Base")).unwrap();
+    assert_eq!(base.tool.as_deref(), Some("Abstract Class"), "declared after use");
+    assert_eq!(base.members, ["- spaced: int"]);
+    assert_eq!(p.relations[0].kind, RelationKind::Generalization);
+    assert_eq!(label(&p.relations[0].to), "Base<K, V>");
+    assert_eq!(p.relations[1].kind, RelationKind::Realization);
+
+    let mut wb = crate::workbench::Workbench::new();
+    wb.replace_from_plantuml(p);
+    let text = generate_plantuml(wb.doc());
+    assert!(text.contains("-left->") && text.contains("Base <|-- Order"), "{text}");
+    if let Some(jar) = crate::services::renderer::installed_jar(&Default::default()) {
+        // Same words and as many links in both pictures.
+        let look = |t: &str| {
+            let svg = crate::services::renderer::render_svg(&jar, t).unwrap();
+            let re = regex::Regex::new(r"<text[^>]*>([^<]*)</text>").unwrap();
+            let mut words: Vec<String> = re.captures_iter(&svg).map(|c| c[1].into()).collect();
+            words.sort();
+            (words, svg.matches(r#"class="link""#).count())
+        };
+        let text = text.lines().filter(|l| !l.starts_with("title")).collect::<Vec<_>>();
+        assert_eq!(look(src), look(&text.join("\n")));
+    }
 }
 
 #[test]

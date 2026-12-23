@@ -171,7 +171,7 @@ impl OpenPlant {
                 .child(div().flex_1().min_w_0().child(el))
         };
         let mut provider = div().flex();
-        let providers = [("Ollama, on this computer", ai.local), ("Cloud API", !ai.local)];
+        let providers = [("Ollama (local)", ai.local), ("Cloud API", !ai.local)];
         for (i, b) in segmented("ai-prov", &providers).into_iter().enumerate() {
             provider = provider.child(b.on_click(cx.listener(move |this, _, w, cx| {
                 this.ai.local = i == 0;
@@ -186,7 +186,7 @@ impl OpenPlant {
             .flex()
             .flex_col()
             .flex_none()
-            .w(px(380.))
+            .w(px(320.))
             .gap(px(8.))
             .child(provider);
         if ai.local {

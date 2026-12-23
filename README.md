@@ -26,8 +26,9 @@ Fokus: cepat, ringan, offline-first, dengan sinkronisasi dua arah PlantUML di ka
 
 ## Fitur
 
-- **Render PlantUML asli, tetap drag-and-drop** — setiap elemen digambar persis seperti output `plantuml.jar` (dipotong dari SVG-nya) tapi tetap bisa di-drag, di-resize, dan disambung di kanvas. Dirasterisasi ulang sesuai zoom × DPI layar, jadi tetap tajam saat zoom in maupun zoom out. Routing ortogonal, minimap interaktif.
+- **Render PlantUML asli, tetap drag-and-drop** — setiap elemen digambar persis seperti output `plantuml.jar` (dipotong dari SVG-nya) tapi tetap bisa di-drag, di-resize, dan disambung di kanvas. Dirasterisasi ulang sesuai zoom × DPI layar, jadi tetap tajam saat zoom in maupun zoom out. Garis relasi (lengkungan, kepala panah, warna, posisi label) juga diambil dari PlantUML dan mengikuti shape saat digeser. Minimap interaktif.
 - **Semua jenis diagram PlantUML** — Sequence, Activity, State, Timing (dan apa pun yang diterima PlantUML) disimpan sebagai teks apa adanya dan dirender penuh oleh PlantUML, dengan zoom (`Ctrl`+scroll) dan pan. Tidak ada baris yang dibuang.
+- **Sequence diagram drag-and-drop** — diedit langsung di atas gambar PlantUML: tarik dari lifeline ke lifeline untuk membuat pesan, geser pesan naik-turun, geser peserta untuk mengubah urutan, klik dua kali untuk mengubah teks. Toolbox-nya berisi peserta, pesan, fragment (alt/opt/loop/par), dan note. Setiap edit ditulis ke teks PlantUML.
 - **Multi-diagram** — tambah, ganti, dan hapus diagram dalam satu project.
 - **Toolbox per kategori** — Class, Use Case, Container (Package/Folder/Frame/Rectangle/Queue/Cloud), Deployment (Node/Artifact/Component/Database/Storage), dan Note.
 - **Relasi UML lengkap** — Association, Directed Association, Aggregation, Composition, Dependency, Generalization, Realization, Note Link.
@@ -103,6 +104,8 @@ Contoh project default berisi diagram `Main` dengan `Customer —places→ Order
 - Parser subset sendiri di `src/plantuml/` memetakan teks ke shape yang bisa di-drag — grouped layout, notes, komentar `' pos`, `title`, `legend`, `preamble`.
 - PlantUML sendiri yang menentukan jenis diagram (`data-diagram-type` di SVG-nya). Hanya CLASS dan DESCRIPTION yang jadi shape; selebihnya (mis. `Alice -> Bob`, yang bagi PlantUML adalah sequence) atau teks dengan baris yang tidak dikenali parser disimpan utuh sebagai teks.
 - Engine PlantUML wajib: saat pertama dibuka, kalau Java atau `plantuml.jar` belum ada, muncul halaman **Set up PlantUML** yang mengunduh jar resmi ke `~/.config/openplant/plantuml.jar`. Lokasi lain bisa lewat `PLANTUML_JAR` atau `plantumlJar` di `settings.json`.
+- Ikut jadi shape: `extends`/`implements`, generic (`List<T>`), nama bertitik (`com.shop.Order` jadi package bertingkat), `namespace`, dan panah berarah atau berwarna (`-left->`, `-[#red]->`), yang ditulis balik persis seperti aslinya.
+- Sequence diagram yang memakai preprocessor (`!include`, `!$x`) atau komentar blok hanya bisa diedit lewat teks, dan peserta di dalam `box` tidak bisa diurutkan ulang lewat gambar.
 - File `.puml` tanpa komentar `' pos` otomatis di-layout oleh PlantUML. Posisinya disalin ke kanvas (satu langkah undo). Tombol **Layout like PlantUML** di drawer melakukan hal yang sama secara manual.
 - Gaya dari Styles editor (fill, garis, teks, dash, font) dan stereotype ditulis sebagai sintaks PlantUML (`#fee2e2;line:e57474`, `<<Entity>>`), jadi ikut di render, export, dan file `.puml`. Alias dan komentar dari teks asli dipertahankan.
 - Error PlantUML (dengan nomor baris) tampil di bawah kanvas sambil tetap menampilkan render terakhir yang valid.
@@ -191,7 +194,7 @@ Dependensi: `gpui-kit`, `serde`, `serde_json`, `regex`, `resvg`, `ureq`. Tanpa f
 ## Roadmap
 
 - Edge ikut digambar dari PlantUML (sekarang edge masih digambar kanvas)
-- Edit visual (drag-and-drop) untuk sequence/activity/state; sekarang lewat teks
+- Edit visual (drag-and-drop) untuk activity/state/timing; sekarang lewat teks
 - Rename diagram langsung dari daftar working diagrams
 - Context menu lanjutan (submenu Format, Add cloud models, Tag Editor)
 - Extension system (registry + API menu/toolbox)

@@ -322,6 +322,9 @@ impl OpenPlant {
                     self.wb.navigator_w = (*w0 - dx).clamp(220.0, 480.0);
                 }
             }
+            Drag::DrawerEdge { sy, h0 } => {
+                self.wb.drawer_h = (*h0 + *sy - my).clamp(140.0, 640.0);
+            }
         }
         if notify {
             cx.notify();
@@ -495,9 +498,10 @@ impl OpenPlant {
                     connect_from: None,
                 });
             }
-            Drag::Splitter { .. } => {
+            Drag::Splitter { .. } | Drag::DrawerEdge { .. } => {
                 self.settings.sidebar_w = self.wb.sidebar_w;
                 self.settings.navigator_w = self.wb.navigator_w;
+                self.settings.drawer_h = self.wb.drawer_h;
                 self.settings.save();
             }
             _ => {}

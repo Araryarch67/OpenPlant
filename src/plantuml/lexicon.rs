@@ -4,15 +4,59 @@ use crate::model::{Dash, RelationKind, ShapeKind, ShapeStyle};
 use regex::Regex;
 use std::sync::LazyLock;
 
-pub(crate) const REL_ARROWS: &[&str] = &[
-    "<|--", "--|>", "<|..", "..|>", "<--", "-->", "<-", "->", "o--", "--o", "*--", "--*", "<..",
-    "..>", "--", "..", ".>",
+/// Arrows the canvas can show, whatever their length, direction or style.
+const REL_ARROWS: &[&str] = &[
+    "<|--", "--|>", "<|..", "..|>", "<--", "-->", "o--", "--o", "*--", "--*", "<..", "..>", "--",
+    "..",
 ];
 
-pub(crate) fn arrow_kind(arrow: &str) -> RelationKind {
-    if arrow == ".>" {
-        return RelationKind::Dependency;
+/// The arrow of a relation line as (start, end, plain form): `-left->` and
+/// `-[#red]->` are a plain `-->`. Skips quoted text and names like `a-b`.
+pub(crate) fn find_arrow(line: &str) -> Option<(usize, usize, &'static str)> {
+    let apart = |c: Option<char>| c.is_none_or(|c| c.is_whitespace() || c == '"');
+    for m in ARROW_BODY.find_iter(line) {
+        let (mut from, mut to) = (m.start(), m.end());
+        if line[..from].matches('"').count() % 2 == 1 || m.as_str().contains("hidden") {
+            continue;
+        }
+        let (before, after) = (&line[..from], &line[to..]);
+        let left = if before.ends_with("<|") {
+            "<|"
+        } else if before.ends_with('<') {
+            "<"
+        } else if before.ends_with(['o', '*']) && apart(before.chars().rev().nth(1)) {
+            &before[from - 1..]
+        } else {
+            ""
+        };
+        let right = if after.starts_with("|>") {
+            "|>"
+        } else if after.starts_with('>') {
+            ">"
+        } else if after.starts_with(['o', '*']) && apart(after.chars().nth(1)) {
+            &after[..1]
+        } else {
+            ""
+        };
+        from -= left.len();
+        to += right.len();
+        if to - from == 1 && !(apart(line[..from].chars().last()) && apart(after.chars().next())) {
+            continue; // a hyphen or a dot inside a name
+        }
+        let body = if m.as_str().starts_with('.') { ".." } else { "--" };
+        let plain = format!("{left}{body}{right}");
+        return REL_ARROWS.iter().find(|a| **a == plain).map(|a| (from, to, *a));
     }
+    None
+}
+
+/// `B --o A` and `A <-- B` name the ends the other way round: relations
+/// run from the whole to the part and towards the arrow head.
+pub(crate) fn arrow_reversed(plain: &str) -> bool {
+    plain.starts_with('<') || plain.ends_with(['o', '*'])
+}
+
+pub(crate) fn arrow_kind(arrow: &str) -> RelationKind {
     if arrow.contains("o--") || arrow.contains("--o") {
         return RelationKind::Aggregation;
     }
@@ -49,7 +93,7 @@ pub(crate) fn keyword(kw: &str) -> Option<(ShapeKind, &'static str)> {
         "enum" => (Class, "Enumeration"),
         "annotation" => (Class, "Annotation"),
         "database" => (Database, "Database"),
-        "package" => (Package, "Package"),
+        "package" | "namespace" => (Package, "Package"),
         "folder" => (Package, "Folder"),
         "frame" => (Package, "Frame"),
         "note" => (Note, "Note"),
@@ -114,7 +158,7 @@ macro_rules! re {
 
 re!(
     DECL_RE,
-    r"^(actor|agent|annotation|artifact|boundary|card|class|cloud|collections|component|control|database|entity|enum|file|folder|frame|hexagon|interface|node|note|object|package|person|queue|rectangle|stack|storage|usecase)\b\s*(.*)$"
+    r"^(actor|agent|annotation|artifact|boundary|card|class|cloud|collections|component|control|database|entity|enum|file|folder|frame|hexagon|interface|namespace|node|note|object|package|person|queue|rectangle|stack|storage|usecase)\b\s*(.*)$"
 );
 
 re!(QUOTED, r#"^"([^"]+)"(?:\s+as\s+(\S+))?$"#);
@@ -125,7 +169,15 @@ re!(PAREN_D, r"^\(([^()]+)\)(?:\s+as\s+(\S+))?$");
 
 re!(BRACKET_D, r"^\[([^\[\]]+)\](?:\s+as\s+(\S+))?$");
 
-// Dots make packages and `<` generics in PlantUML; the canvas has neither.
+// Dots make packages and `<` generics: see DOTTED and `split_generic`.
+re!(
+    ARROW_BODY,
+    r"(?:-+|\.+)(?:\[[^\]]*\])?(?:(?:left|right|up|down)(?:-+|\.+)|-+|\.+)?"
+);
+
+re!(DOTTED, r"^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+$");
+re!(INHERITS, r"^(.*?)(?:\s+extends\s+([^<>]+?))?(?:\s+implements\s+([^<>]+?))?$");
+
 re!(BARE, r#"^([^\s.<>:;(){}\[\]#"]+)(?:\s+as\s+(\S+))?$"#);
 
 re!(SKIN_BLOCK, r"^skinparam\s+\w+\s*\{\s*$");
@@ -223,6 +275,27 @@ pub(crate) fn parse_style(spec: &str) -> Option<ShapeStyle> {
         }
     }
     Some(st)
+}
+
+/// `Map<K, List<V>>` -> (`Map`, `<K, List<V>>`).
+pub(crate) fn split_generic(s: &str) -> (&str, &str) {
+    let s = s.trim_end();
+    if s.ends_with('>') {
+        let mut depth = 0;
+        for (i, ch) in s.char_indices().rev() {
+            match ch {
+                '>' => depth += 1,
+                '<' => depth -= 1,
+                _ => {}
+            }
+            if depth == 0 {
+                // `<<x>>` is a stereotype, not a generic.
+                let stereo = s[i..].starts_with("<<");
+                return if stereo { (s, "") } else { (s[..i].trim_end(), &s[i..]) };
+            }
+        }
+    }
+    (s, "")
 }
 
 /// Strip docs wrappers on relation operands: `:A:` `(UC)` `[C]` -> plain name.

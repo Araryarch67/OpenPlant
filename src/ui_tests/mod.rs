@@ -7,6 +7,7 @@ mod files;
 mod keyboard;
 mod menus;
 mod panels;
+mod sequence;
 
 use crate::app::OpenPlant;
 use crate::model::{DiagramDoc, Shape};

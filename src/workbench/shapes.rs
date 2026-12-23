@@ -52,6 +52,8 @@ impl Workbench {
             label: None,
             from_mult: None,
             to_mult: None,
+            arrow: None,
+            drawn: None,
         };
         let id = rel.id.clone();
         self.project.active_mut().relations.push(rel);
@@ -102,6 +104,21 @@ impl Workbench {
             s.fit_members();
             self.touch();
         }
+    }
+
+    /// Adds one member: attributes after the last attribute, methods last.
+    /// The caller checkpoints.
+    pub fn add_member(&mut self, id: &str, member: &str) {
+        let Some(s) = self.doc().shape(id) else { return };
+        let mut members = s.members.clone();
+        let at = if member.contains('(') {
+            members.len()
+        } else {
+            let attr = |m: &String| !m.contains('(') && !is_separator(m);
+            members.iter().rposition(attr).map_or(0, |i| i + 1)
+        };
+        members.insert(at, member.to_string());
+        self.set_members(id, &members.join("\n"));
     }
 
     /// Relation kind that fits two shapes: note link for notes, plain

@@ -10,17 +10,10 @@ use gpui_kit::*;
 impl OpenPlant {
     pub(crate) fn drawer(&self, cx: &mut Context<Self>) -> AnyElement {
         let tab = self.wb.bottom_tab.clone().unwrap_or_default();
-        let title = match tab.as_str() {
-            "ext" => "EXTENSIONS",
-            "diagrams" => "DIAGRAM THUMBNAILS",
-            "model" => "RELATIONSHIPS",
-            "nav" => "MARKDOWN DOCUMENTATION",
-            "share" => "MODEL VALIDATION",
-            "puml" => "PLANTUML SCRIPT",
-            "ai" => "AI DIAGRAM GENERATOR",
-            _ => "",
-        };
-        let tall = tab == "puml" || tab == "ai";
+        let title = crate::ui::toolstrip::STRIP
+            .iter()
+            .find(|(id, _)| *id == tab)
+            .map_or("", |(_, title)| title);
         let gate =
             |id: &'static str,
              name: &'static str,
@@ -72,10 +65,12 @@ impl OpenPlant {
             _ => div().into_any_element(),
         };
         div()
+            .relative()
             .flex()
             .flex_col()
-            .flex_none()
-            .h(px(if tall { 330. } else { 220. }))
+            .flex_shrink(1.)
+            .min_h(px(140.))
+            .h(px(self.wb.drawer_h))
             .bg(c(PANEL))
             .border_t_1()
             .border_color(c(LINE))
@@ -111,6 +106,29 @@ impl OpenPlant {
                     .pt_1()
                     .pb_3()
                     .child(body),
+            )
+            .child(
+                div()
+                    .id("resize-drawer")
+                    .test_support()
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .top(px(-3.))
+                    .h(px(7.))
+                    .cursor(CursorStyle::ResizeUpDown)
+                    .hover(|s| s.bg(ca(BLUE, 0.35)))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, ev: &MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                            this.drag = Drag::DrawerEdge {
+                                sy: f32::from(ev.position.y),
+                                h0: this.wb.drawer_h,
+                            };
+                            cx.notify();
+                        }),
+                    ),
             )
             .into_any_element()
     }

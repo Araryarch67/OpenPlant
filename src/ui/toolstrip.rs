@@ -10,15 +10,27 @@ use gpui_kit::*;
 
 pub(crate) const STRIP: &[(&str, &str)] = &[
     ("ext", "Extensions"),
-    ("diagrams", "Diagrams"),
-    ("model", "Model"),
-    ("nav", "Navigate"),
-    ("share", "Share"),
-    ("puml", "PlantUML Script"),
-    ("ai", "AI Generate"),
+    ("diagrams", "Diagram thumbnails"),
+    ("model", "Relationships"),
+    ("nav", "Documentation"),
+    ("share", "Model validation"),
+    ("puml", "PlantUML script"),
+    ("ai", "Draw with AI"),
 ];
 
 impl OpenPlant {
+    pub(crate) fn open_tab(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.wb.strip_tab = id.to_string();
+        self.wb.bottom_tab = Some(id.to_string());
+        if id == "puml" {
+            self.puml_last_set.clear();
+        }
+        if id == "ai" && self.ai.local && self.ai.local_models.is_empty() {
+            self.ai_refresh_models(window, cx);
+        }
+        cx.notify();
+    }
+
     pub(crate) fn toolstrip(&self, cx: &mut Context<Self>) -> AnyElement {
         let open = self.wb.bottom_tab.clone();
         div()
@@ -47,19 +59,12 @@ impl OpenPlant {
                     ))
                     .tooltip(move |w, cx| Tooltip::new(title).build(w, cx))
                     .on_click(cx.listener(move |this, _, w, cx| {
-                        this.wb.strip_tab = id.to_string();
                         if this.wb.bottom_tab.as_deref() == Some(id) {
                             this.wb.bottom_tab = None;
+                            cx.notify();
                         } else {
-                            this.wb.bottom_tab = Some(id.to_string());
-                            if id == "puml" {
-                                this.puml_last_set.clear();
-                            }
-                            if id == "ai" && this.ai.local && this.ai.local_models.is_empty() {
-                                this.ai_refresh_models(w, cx);
-                            }
+                            this.open_tab(id, w, cx);
                         }
-                        cx.notify();
                     }))
             }))
             .into_any_element()

@@ -120,7 +120,7 @@ pub fn paint_canvas(
     }
     if let (Some(title), Some((x0, y0, x1, _))) = (&doc.title, bbox(doc)) {
         let lines: Vec<&str> = title.split('\n').collect();
-        let fs = 15.0 * xf.k;
+        let fs = 14.0 * xf.k;
         let top = xf.sy(y0) - (lines.len() as f32) * fs * 1.25 - 14.0 * xf.k;
         for (i, ln) in lines.iter().enumerate() {
             text_line(
@@ -131,7 +131,7 @@ pub fn paint_canvas(
                 top + i as f32 * fs * 1.25,
                 fs,
                 c(0x111111),
-                "Space Grotesk",
+                LABEL_FONT,
                 true,
                 TAlign::Center,
             );

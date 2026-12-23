@@ -7,7 +7,8 @@ mod files;
 mod palette;
 mod pointer;
 mod props;
-mod raster;
+pub(crate) mod raster;
+pub(crate) mod sequence;
 mod sync;
 mod view;
 
@@ -67,12 +68,20 @@ pub enum Drag {
         sx: f32,
         w0: f32,
     },
+    DrawerEdge {
+        sy: f32,
+        h0: f32,
+    },
 }
 
 #[derive(Clone, PartialEq)]
 pub enum EditTarget {
     Shape(String),
     Relation(String),
+    /// A new attribute (or, when true, method) of a class.
+    NewMember(String, bool),
+    /// A line of a sequence diagram (and the participant it names).
+    Sequence(usize, String),
 }
 
 pub struct Editing {
@@ -142,6 +151,11 @@ pub struct OpenPlant {
     pub render_bounds: Rc<Cell<(f32, f32, f32, f32)>>,
     pub render_zoom: f32,
     pub render_pan: (f32, f32),
+    /// Selected in a sequence diagram: diagram id, source line, participant.
+    pub seq_sel: Option<(String, usize, String)>,
+    pub seq_drag: Option<sequence::SeqDrag>,
+    /// The next render is for an edit made on the picture: no typing pause.
+    pub live_now: bool,
     pub drag: Drag,
     pub hover: Option<String>,
     pub pending_from: Option<String>,
@@ -155,6 +169,7 @@ pub struct OpenPlant {
     pub shortcuts_open: bool,
     pub editing: Option<Editing>,
     pub explorer_search: Entity<InputState>,
+    pub tool_search: Entity<InputState>,
     pub explorer_sorted: bool,
     pub collapsed: HashSet<String>,
     pub closed_sections: HashSet<&'static str>,
@@ -207,7 +222,9 @@ impl OpenPlant {
         let mut wb = Workbench::new();
         wb.sidebar_w = settings.sidebar_w;
         wb.navigator_w = settings.navigator_w;
+        wb.drawer_h = settings.drawer_h;
         let explorer_search = cx.new(|cx| InputState::new(window, cx).placeholder("search"));
+        let tool_search = cx.new(|cx| InputState::new(window, cx).placeholder("Find an element"));
         let puml_input = cx.new(|cx| {
             TextareaState::new(window, cx).placeholder(
                 "@startuml\nclass Customer\nclass Order\nCustomer --> Order : places\n@enduml",
@@ -218,11 +235,9 @@ impl OpenPlant {
         });
         let ai = crate::services::ai::AiState::new(&settings, window, cx);
         let mut subs = vec![];
-        subs.push(
-            cx.subscribe_in(&explorer_search, window, |_, _, _: &InputEvent, _, cx| {
-                cx.notify()
-            }),
-        );
+        for search in [&explorer_search, &tool_search] {
+            subs.push(cx.subscribe_in(search, window, |_, _, _: &InputEvent, _, cx| cx.notify()));
+        }
         subs.push(cx.subscribe_in(
             &puml_input,
             window,
@@ -257,6 +272,9 @@ impl OpenPlant {
             render_bounds: Rc::new(Cell::new((0.0, 0.0, 0.0, 0.0))),
             render_zoom: 1.0,
             render_pan: (0.0, 0.0),
+            seq_sel: None,
+            seq_drag: None,
+            live_now: false,
             drag: Drag::None,
             hover: None,
             pending_from: None,
@@ -269,6 +287,7 @@ impl OpenPlant {
             shortcuts_open: false,
             editing: None,
             explorer_search,
+            tool_search,
             explorer_sorted: false,
             collapsed: HashSet::new(),
             closed_sections: HashSet::new(),

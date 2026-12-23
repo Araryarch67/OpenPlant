@@ -1,7 +1,7 @@
 //! Working diagrams, toolbox and panel resizers.
 
 use crate::app::*;
-use crate::model::toolbox::{DIAGRAM_KINDS, TOOL_GROUPS, ToolKind};
+use crate::model::toolbox::{DIAGRAM_KINDS, SEQUENCE_GROUPS, TOOL_GROUPS, ToolKind};
 use crate::theme::*;
 use crate::ui::icons::*;
 use crate::ui::*;
@@ -12,6 +12,7 @@ use gpui_kit::*;
 
 impl OpenPlant {
     pub(crate) fn sidebar(&self, cx: &mut Context<Self>) -> AnyElement {
+        let groups = self.toolbox(cx);
         let diagrams = self.wb.diagrams_sorted();
         let active = self.wb.project.active_diagram_id.clone();
         let many = diagrams.len() > 1;
@@ -74,81 +75,6 @@ impl OpenPlant {
                     )
                 })
         });
-        let tool = self.wb.active_tool.clone();
-        let mut groups = div()
-            .id("toolbox")
-            .test_support()
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll();
-        for (i, g) in TOOL_GROUPS.iter().enumerate() {
-            let open = self.wb.open_groups.get(i).copied().unwrap_or(false);
-            groups = groups.child(
-                div()
-                    .id(("grp", i))
-                    .test_support()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .px_3()
-                    .py(px(5.))
-                    .cursor_pointer()
-                    .hover(|s| s.bg(c(HOVER)))
-                    .child(div().flex_1().truncate().child(g.name))
-                    .child(chevron(if open { "up" } else { "down" }, c(MUTED)))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some(v) = this.wb.open_groups.get_mut(i) {
-                            *v = !*v;
-                        }
-                        cx.notify();
-                    })),
-            );
-            if !open {
-                continue;
-            }
-            for (j, t) in g.tools.iter().enumerate() {
-                let label = t.label;
-                let edge = t.kind == ToolKind::Edge;
-                groups = groups.child(
-                    div()
-                        .id(eid(format!("tool-{i}-{j}")))
-                        .test_support()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .px_3()
-                        .py(px(5.))
-                        .cursor_pointer()
-                        .hover(|s| s.bg(c(HOVER)))
-                        .when(tool == label, |d| d.bg(sel_bg()))
-                        .child(
-                            div()
-                                .w(px(22.))
-                                .flex()
-                                .justify_center()
-                                .child(tool_icon(label, edge)),
-                        )
-                        .child(div().flex_1().truncate().child(label))
-                        .tooltip(move |w, cx| {
-                            Tooltip::new(if edge {
-                                "Click, then click 2 shapes, or drag onto the canvas"
-                            } else {
-                                "Click, then click the canvas, or drag onto it"
-                            })
-                            .build(w, cx)
-                        })
-                        .on_drag(ToolDrag(label.to_string()), |d, _, _, cx| {
-                            cx.new(|_| DragGhost(d.0.clone()))
-                        })
-                        .on_click(cx.listener(move |this, _, w, cx| {
-                            this.wb.active_tool = label.to_string();
-                            this.pending_from = None;
-                            this.focus_canvas(w, cx);
-                            cx.notify();
-                        })),
-                );
-            }
-        }
         div()
             .relative()
             .flex()
@@ -215,27 +141,155 @@ impl OpenPlant {
                     .id("working")
                     .test_support()
                     .flex_none()
-                    .h(px(150.))
+                    .max_h(px(170.))
                     .overflow_y_scroll()
                     .children(rows),
             )
-            .child(header("TOOLBOX").mt(px(18.)))
-            .child(
-                div().flex().justify_center().pt(px(2.)).pb(px(6.)).child(
-                    icon_button("tool-select")
-                        .child(cursor_arrow())
-                        .tooltip(|w, cx| Tooltip::new("Select").build(w, cx))
-                        .on_click(cx.listener(|this, _, w, cx| {
-                            this.wb.active_tool = "Select".into();
-                            this.pending_from = None;
-                            this.focus_canvas(w, cx);
-                            cx.notify();
-                        })),
-                ),
-            )
+            .child(header("TOOLBOX").mt(px(10.)))
+            .child(div().px_3().pb(px(6.)).child(field(&self.tool_search)))
             .child(groups)
             .child(self.resizer(true, cx))
             .into_any_element()
+    }
+
+    /// Select, then the element groups; a search shows matches from all of
+    /// them at once.
+    fn toolbox(&self, cx: &mut Context<Self>) -> Btn {
+        let query = self.tool_search.read(cx).value().trim().to_lowercase();
+        let row = |id: ElementId, on: bool, icon: AnyElement, label: &'static str| {
+            div()
+                .id(id)
+                .test_support()
+                .flex()
+                .items_center()
+                .gap_2()
+                .px_3()
+                .py(px(5.))
+                .cursor_pointer()
+                .hover(|s| s.bg(c(HOVER)))
+                .when(on, |d| d.bg(sel_bg()))
+                .child(div().w(px(22.)).flex().justify_center().child(icon))
+                .child(div().flex_1().truncate().child(label))
+        };
+        let pick = |label: &'static str| {
+            cx.listener(move |this: &mut Self, _: &ClickEvent, w, cx| {
+                this.wb.active_tool = label.to_string();
+                this.pending_from = None;
+                this.focus_canvas(w, cx);
+                cx.notify();
+            })
+        };
+        let tool = self.wb.active_tool.as_str();
+        let mut groups = div()
+            .id("toolbox")
+            .test_support()
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .child(
+                row(
+                    eid("tool-select"),
+                    tool == "Select",
+                    cursor_arrow().into_any_element(),
+                    "Select",
+                )
+                .on_click(pick("Select")),
+            );
+        let doc = self.wb.doc();
+        let sets = match (&doc.source, doc.kind.as_str()) {
+            (None, _) => TOOL_GROUPS,
+            (Some(_), "Sequence") => SEQUENCE_GROUPS,
+            // Kept as text: nothing here could be placed on it.
+            (Some(_), _) => {
+                return groups.child(
+                    div()
+                        .id("toolbox-text")
+                        .test_support()
+                        .px_3()
+                        .py_2()
+                        .flex()
+                        .flex_col()
+                        .items_start()
+                        .gap_2()
+                        .text_color(c(MUTED))
+                        .child("This diagram is edited as PlantUML text.")
+                        .child(button_sm("toolbox-puml", "Open the text").on_click(
+                            cx.listener(|this, _, w, cx| this.open_tab("puml", w, cx)),
+                        )),
+                );
+            }
+        };
+        let mut shown = vec![];
+        for (i, g) in sets.iter().enumerate() {
+            let open = self.wb.open_groups.get(i).copied().unwrap_or(false);
+            if query.is_empty() {
+                groups = groups.child(
+                    div()
+                        .id(("grp", i))
+                        .test_support()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .px_3()
+                        .py(px(5.))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(c(HOVER)))
+                        .child(div().flex_1().truncate().child(g.name))
+                        .child(chevron(if open { "up" } else { "down" }, c(MUTED)))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if let Some(v) = this.wb.open_groups.get_mut(i) {
+                                *v = !*v;
+                            }
+                            cx.notify();
+                        })),
+                );
+            }
+            for (j, t) in g.tools.iter().enumerate() {
+                let label = t.label;
+                let show = if query.is_empty() {
+                    open
+                } else {
+                    // Relations repeat across groups; one hit is enough.
+                    label.to_lowercase().contains(&query) && !shown.contains(&label)
+                };
+                if !show {
+                    continue;
+                }
+                shown.push(label);
+                let edge = t.kind == ToolKind::Edge;
+                groups = groups.child(
+                    row(
+                        eid(format!("tool-{i}-{j}")),
+                        tool == label,
+                        tool_icon(label, edge).into_any_element(),
+                        label,
+                    )
+                    .tooltip(move |w, cx| {
+                        Tooltip::new(if edge && std::ptr::eq(sets, SEQUENCE_GROUPS) {
+                            "Click, then click the sender and the receiver"
+                        } else if edge {
+                            "Click, then click 2 shapes, or drag onto the canvas"
+                        } else {
+                            "Click, then click the canvas, or drag onto it"
+                        })
+                        .build(w, cx)
+                    })
+                    .on_drag(ToolDrag(label.to_string()), |d, _, _, cx| {
+                        cx.new(|_| DragGhost(d.0.clone()))
+                    })
+                    .on_click(pick(label)),
+                );
+            }
+        }
+        groups.when(!query.is_empty() && shown.is_empty(), |d| {
+            d.child(
+                div()
+                    .px_3()
+                    .py_2()
+                    .text_color(c(MUTED))
+                    .child("No element has that name."),
+            )
+        })
     }
 
     pub(crate) fn resizer(&self, left: bool, cx: &mut Context<Self>) -> Btn {

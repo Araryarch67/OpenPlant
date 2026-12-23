@@ -10,6 +10,7 @@ mod menubar;
 mod navigator;
 mod overlays;
 mod properties;
+mod render_view;
 mod sidebar;
 mod statusbar;
 mod styles;
@@ -93,11 +94,19 @@ impl Render for OpenPlant {
                     .flex_1()
                     .min_h_0()
                     .children(sidebar)
-                    .child(canvas_view)
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .child(div().flex().flex_1().min_h(px(120.)).child(canvas_view))
+                            .children(drawer),
+                    )
                     .child(strip)
                     .children(navigator),
             )
-            .children(drawer)
             .child(status)
             .children(backdrop)
             .children(ctx_menu)
