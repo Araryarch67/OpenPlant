@@ -52,6 +52,7 @@ impl Workbench {
             label: None,
             from_mult: None,
             to_mult: None,
+            arrow: None,
         };
         let id = rel.id.clone();
         self.project.active_mut().relations.push(rel);

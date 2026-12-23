@@ -45,6 +45,7 @@ pub fn keyword_for(shape: &Shape) -> String {
 }
 
 pub(crate) fn puml_safe(s: &str) -> String {
+    let s = Some(split_generic(s).0).filter(|n| !n.is_empty()).unwrap_or(s);
     let t: String = s
         .split_whitespace()
         .collect::<Vec<_>>()
@@ -274,7 +275,21 @@ pub fn generate_keyed(d: &DiagramDoc) -> (String, HashMap<String, String>) {
             .as_deref()
             .map(|m| format!("\"{m}\" "))
             .unwrap_or_default();
-        lines.push(format!("{from}{fm} {} {tm}{to}{suffix}", gen_arrow(r.kind)));
+        // PlantUML names a link by its source line (0-based).
+        keys.insert(r.id.clone(), format!("link:{}", lines.len()));
+        let own = r.arrow.as_deref().and_then(|a| {
+            let (_, _, plain) = find_arrow(a)?;
+            (arrow_kind(plain) == r.kind).then_some((a, arrow_reversed(plain)))
+        });
+        lines.push(match own {
+            Some((arrow, true)) => {
+                let (fm, tm) = (fm.trim_start(), tm.trim_end());
+                let gap = |m: &str| if m.is_empty() { "" } else { " " };
+                format!("{to}{}{tm} {arrow} {fm}{}{from}{suffix}", gap(tm), gap(fm))
+            }
+            Some((arrow, false)) => format!("{from}{fm} {arrow} {tm}{to}{suffix}"),
+            None => format!("{from}{fm} {} {tm}{to}{suffix}", gen_arrow(r.kind)),
+        });
     }
     if let Some(l) = &d.legend {
         lines.extend(l.iter().cloned());

@@ -89,6 +89,57 @@ impl Parser {
         }
     }
 
+    /// Id for a name used without a declaration: relation ends, parents.
+    fn refer(&mut self, name: &str, kind: ShapeKind, tool: &str) -> String {
+        if let Some(id) = self.index.get(name) {
+            return id.clone();
+        }
+        let id = match self.enter(name) {
+            (Some(path), last) => self.child(path, last, kind, tool),
+            _ => self.ensure(name, kind, None, tool),
+        };
+        self.track_parent(&id);
+        id
+    }
+
+    /// Packages of a dotted name (`com.shop.Order`), made where missing.
+    /// Returns the innermost one and the last part of the name.
+    fn enter<'a>(&mut self, name: &'a str) -> (Option<String>, &'a str) {
+        if !DOTTED.is_match(name) {
+            return (None, name);
+        }
+        let (path, last) = name.rsplit_once('.').expect("DOTTED has a dot");
+        let mut at = self.pkg_stack.last().cloned();
+        for seg in path.split('.') {
+            at = Some(match at {
+                Some(p) => self.child(p, seg, ShapeKind::Package, "Package"),
+                None => self.ensure(seg, ShapeKind::Package, None, "Package"),
+            });
+        }
+        (at, last)
+    }
+
+    /// The element `name` directly inside `parent`, made if missing.
+    fn child(&mut self, parent: String, name: &str, kind: ShapeKind, tool: &str) -> String {
+        let named = |s: &Shape| split_generic(&s.label).0 == name || s.alias.as_deref() == Some(name);
+        let known = self.children_of.get(&parent).and_then(|kids| {
+            let s = self.shapes.iter().find(|s| kids.contains(&s.id) && named(s))?;
+            Some(s.id.clone())
+        });
+        if let Some(id) = known {
+            return id;
+        }
+        let taken = self.index.remove(name);
+        let id = self.ensure(name, kind, None, tool);
+        // The short name keeps meaning what it meant first.
+        if let Some(first) = taken {
+            self.index.insert(name.into(), first);
+        }
+        self.parent_of.insert(id.clone(), parent.clone());
+        self.children_of.entry(parent).or_default().push(id.clone());
+        id
+    }
+
     fn track_parent(&mut self, id: &str) {
         if let Some(top) = self.pkg_stack.last().cloned()
             && !self.parent_of.contains_key(id)
@@ -305,10 +356,14 @@ pub fn parse_plantuml(text: &str) -> ParsedDiagram {
         if let Some((kind, tool, rest)) = decl {
             let stereo = STEREO.captures(&rest).map(|s| s[1].trim().to_string());
             // One stereotype fits a shape; a second one stays in the text.
-            let mut rest = STEREO.replace(&rest, "").trim().to_string();
+            let rest = STEREO.replace(&rest, "").trim().to_string();
             let opens_brace = rest.ends_with('{');
-            let bare = rest.trim_end_matches('{').trim_end().to_string();
-            let style = INLINE_STYLE.captures(&bare).map(|c| {
+            let mut rest = rest
+                .strip_suffix("{}")
+                .unwrap_or(rest.trim_end_matches('{'))
+                .trim_end()
+                .to_string();
+            let style = INLINE_STYLE.captures(&rest.clone()).map(|c| {
                 rest = c[1].to_string();
                 parse_style(&c[2])
             });
@@ -317,13 +372,73 @@ pub fn parse_plantuml(text: &str) -> ParsedDiagram {
                 kind,
                 ShapeKind::Package | ShapeKind::Box | ShapeKind::Component | ShapeKind::Database
             );
-            let fits = style != Some(None) && (!opens_brace || has_body || nestable);
-            if let Some((name, alias)) = parse_decl_rest(&rest).filter(|_| fits) {
-                let key = alias.clone().unwrap_or(name.clone());
-                let is_new = !p.index.contains_key(&key);
-                let id = p.ensure(&name, kind, alias.as_deref(), tool);
+            // `class A<T> extends B implements C, D`
+            let mut parents: Vec<(String, ShapeKind, &str)> = vec![];
+            let mut generic = String::new();
+            if has_body {
+                let c = INHERITS.captures(&rest).expect("every part is optional");
+                let up = |i: usize, kind, arrow: &'static str| {
+                    let list = c.get(i).map_or("", |m| m.as_str());
+                    list.split(',')
+                        .map(|n| n.trim().to_string())
+                        .filter(|n| !n.is_empty())
+                        .map(move |n| (n, kind, arrow))
+                        .collect::<Vec<_>>()
+                };
+                parents = up(2, kind, "<|--");
+                parents.extend(up(3, ShapeKind::Interface, "<|.."));
+                let (name, g) = split_generic(&c[1]);
+                (rest, generic) = (name.to_string(), g.to_string());
+            }
+            let fits = style != Some(None)
+                && (!opens_brace || has_body || nestable)
+                && parents
+                    .iter()
+                    .all(|(n, ..)| BARE.is_match(n) || DOTTED.is_match(n));
+            let dotted = has_body || kind == ShapeKind::Package;
+            let named = if dotted && DOTTED.is_match(&rest) {
+                Some((rest.clone(), None))
+            } else {
+                parse_decl_rest(&rest)
+            };
+            if let Some((name, alias)) = named.filter(|_| fits) {
+                let known = p.shapes.len();
+                // `name == rest`: written without quotes, so dots are a path.
+                let path = if name == rest { p.enter(&name) } else { (None, "") };
+                let id = match path {
+                    (Some(path), last) => {
+                        let id = p.child(path, last, kind, tool);
+                        p.index.insert(name.clone(), id.clone());
+                        id
+                    }
+                    _ => p.ensure(&name, kind, alias.as_deref(), tool),
+                };
+                let is_new = p.shapes.len() > known && !p.parent_of.contains_key(&id);
                 if let Some(s) = p.shapes.iter_mut().find(|s| s.id == id) {
                     s.stereo = stereo.or(s.stereo.take());
+                    // A name may be used before it is declared.
+                    (s.kind, s.tool) = (Some(kind), Some(tool.to_string()));
+                    if !s.label.ends_with(&generic) {
+                        s.label.push_str(&generic);
+                    }
+                }
+                for (parent, parent_kind, arrow) in parents {
+                    let tool = match parent_kind {
+                        ShapeKind::Interface => "Interface",
+                        _ => "Class",
+                    };
+                    let to = p.refer(&parent, parent_kind, tool);
+                    p.relations.push(Relation {
+                        id: nid("r"),
+                        from: id.clone(),
+                        to,
+                        kind: arrow_kind(arrow),
+                        tool: None,
+                        label: None,
+                        from_mult: None,
+                        to_mult: None,
+                        arrow: Some(arrow.into()),
+                    });
                 }
                 if let Some(Some(st)) = style {
                     p.set_style(&id, st);
@@ -348,12 +463,8 @@ pub fn parse_plantuml(text: &str) -> ParsedDiagram {
 
         let mut matched = false;
         // `A::field --> B` points at a member; the canvas has no such ends.
-        let arrows = if line.contains("::") { &[] } else { REL_ARROWS };
-        for arrow in arrows {
-            let Some(at) = line.find(arrow) else { continue };
-            if at == 0 {
-                continue;
-            }
+        let found = find_arrow(line).filter(|(at, ..)| *at > 0 && !line.contains("::"));
+        if let Some((at, end, arrow)) = found {
             let mut raw_left = &line[..at];
             let mut from_mult = None;
             if let Some(c) = MULT_LEFT.captures(raw_left) {
@@ -361,7 +472,7 @@ pub fn parse_plantuml(text: &str) -> ParsedDiagram {
                 raw_left = c.get(1).unwrap().as_str();
             }
             let left = strip_wrapper(&strip_quotes(raw_left));
-            let mut right_part = line[at + arrow.len()..].trim().to_string();
+            let mut right_part = line[end..].trim().to_string();
             let mut label = None;
             if let Some(colon) = right_part.find(':') {
                 let l = right_part[colon + 1..].trim().to_string();
@@ -375,38 +486,26 @@ pub fn parse_plantuml(text: &str) -> ParsedDiagram {
             }
             let raw_right = right_part.clone();
             let right = strip_wrapper(&strip_quotes(&raw_right));
-            if left.is_empty() || right.is_empty() {
-                continue;
-            }
             // Plain tokens must be simple names; quoted/wrapped ones may hold spaces.
-            if raw_left.trim() == left && !BARE.is_match(&left) {
-                continue;
-            }
-            if raw_right.trim() == right && !BARE.is_match(&right) {
-                continue;
-            }
+            let bad = |raw: &str, name: &str| {
+                name.is_empty()
+                    || raw.trim() == name && !BARE.is_match(name) && !DOTTED.is_match(name)
+            };
+            if !bad(raw_left, &left) && !bad(&raw_right, &right) {
             let (gf, tf) = guess(raw_left);
             let (gt, tt) = guess(&raw_right);
-            let from = match p.index.get(&left) {
-                Some(id) => id.clone(),
-                None => {
-                    let id = p.ensure(&left, gf, None, tf);
-                    p.track_parent(&id);
-                    id
+            // Quoted text is a name of its own, dots and all.
+            let mut end_of = |raw: &str, name: &str, kind, tool| {
+                if raw.trim() == name {
+                    return p.refer(name, kind, tool);
                 }
+                let id = p.ensure(name, kind, None, tool);
+                p.track_parent(&id);
+                id
             };
-            let to = match p.index.get(&right) {
-                Some(id) => id.clone(),
-                None => {
-                    let id = p.ensure(&right, gt, None, tt);
-                    p.track_parent(&id);
-                    id
-                }
-            };
-            // `B --o A` is `A o-- B`: the whole (diamond) comes first.
-            let (ff, tt, from_mult, to_mult) = if arrow.starts_with('<')
-                || arrow.ends_with(['o', '*'])
-            {
+            let from = end_of(raw_left, &left, gf, tf);
+            let to = end_of(&raw_right, &right, gt, tt);
+            let (ff, tt, from_mult, to_mult) = if arrow_reversed(arrow) {
                 (to, from, to_mult, from_mult)
             } else {
                 (from, to, from_mult, to_mult)
@@ -420,9 +519,11 @@ pub fn parse_plantuml(text: &str) -> ParsedDiagram {
                 label,
                 from_mult,
                 to_mult,
+                arrow: (gen_arrow(arrow_kind(arrow)) != &line[at..end])
+                    .then(|| line[at..end].to_string()),
             });
             matched = true;
-            break;
+            }
         }
         // `Name : member` adds one member to a declared class.
         if !matched
