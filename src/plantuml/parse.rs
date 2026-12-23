@@ -438,6 +438,7 @@ pub fn parse_plantuml(text: &str) -> ParsedDiagram {
                         from_mult: None,
                         to_mult: None,
                         arrow: Some(arrow.into()),
+                        drawn: None,
                     });
                 }
                 if let Some(Some(st)) = style {
@@ -521,6 +522,7 @@ pub fn parse_plantuml(text: &str) -> ParsedDiagram {
                 to_mult,
                 arrow: (gen_arrow(arrow_kind(arrow)) != &line[at..end])
                     .then(|| line[at..end].to_string()),
+                drawn: None,
             });
             matched = true;
             }
@@ -538,8 +540,17 @@ pub fn parse_plantuml(text: &str) -> ParsedDiagram {
         }
     }
 
-    if pkg_blocks_seen {
+    if pkg_blocks_seen || !p.children_of.is_empty() {
         layout_grouped(&mut p);
+    }
+    for (note, side, target) in &p.note_targets {
+        let to = p.index.get(target).cloned();
+        if to.is_none() {
+            p.skipped.push(format!("note of {target}")); // nothing to pin it to
+        }
+        if let Some(n) = p.shapes.iter_mut().find(|s| s.id == *note) {
+            (n.note_of, n.note_side) = (to, Some(*side));
+        }
     }
     let rev: HashMap<String, String> = p
         .index

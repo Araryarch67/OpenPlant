@@ -29,7 +29,14 @@ pub const MM_W: f32 = 130.0;
 
 pub const MM_H: f32 = 110.0;
 
-pub(crate) const EDGE: u32 = 0x555555;
+/// PlantUML's line color, and the font its "sans-serif" ends up as.
+pub(crate) const EDGE: u32 = 0x181818;
+
+pub(crate) const LABEL_FONT: &str = if cfg!(any(windows, target_os = "macos")) {
+    "Arial"
+} else {
+    "Liberation Sans"
+};
 
 /// World <-> window transform for the canvas element.
 #[derive(Clone, Copy, Debug, Default)]

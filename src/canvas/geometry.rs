@@ -6,6 +6,8 @@ use crate::model::*;
 pub struct Route {
     pub pts: Vec<(f32, f32)>,
     pub label: (f32, f32),
+    /// PlantUML's own drawing, when the shapes are near where it put them.
+    pub drawn: Option<DrawnLink>,
 }
 
 impl Route {
@@ -40,6 +42,7 @@ pub fn ortho_route(a: &Shape, b: &Shape) -> Route {
                 (x + 6.0, a.y + 24.0),
             ],
             label: (x - 12.0, y - 6.0),
+            drawn: None,
         };
     }
     if (bx - ax).abs() >= (by - ay).abs() {
@@ -49,12 +52,14 @@ pub fn ortho_route(a: &Shape, b: &Shape) -> Route {
             return Route {
                 pts: vec![p1, p2],
                 label: ((p1.0 + p2.0) / 2.0, p1.1),
+                drawn: None,
             };
         }
         let mx = ((p1.0 + p2.0) / 2.0).round();
         return Route {
             pts: vec![p1, (mx, p1.1), (mx, p2.1), p2],
             label: (mx, (p1.1 + p2.1) / 2.0),
+            drawn: None,
         };
     }
     let p1 = (ax, if by >= ay { a.y + a.h } else { a.y });
@@ -63,20 +68,50 @@ pub fn ortho_route(a: &Shape, b: &Shape) -> Route {
         return Route {
             pts: vec![p1, p2],
             label: (p1.0, (p1.1 + p2.1) / 2.0),
+            drawn: None,
         };
     }
     let my = ((p1.1 + p2.1) / 2.0).round();
     Route {
         pts: vec![p1, (p1.0, my), (p2.0, my), p2],
         label: ((p1.0 + p2.0) / 2.0, my),
+        drawn: None,
     }
 }
 
-/// Route of `r` in `doc`. Relations sharing the same pair of shapes are
-/// fanned out side by side instead of drawn on top of each other.
+/// Route of `r` in `doc`: PlantUML's line, or ours where it has none yet
+/// (right angles only if the diagram asks for them). Relations sharing the
+/// same pair of shapes are fanned out side by side instead of drawn on top
+/// of each other.
 pub fn relation_route(doc: &DiagramDoc, r: &Relation) -> Option<Route> {
     let (a, b) = (doc.shape(&r.from)?, doc.shape(&r.to)?);
-    let mut route = ortho_route(a, b);
+    if let Some(d) = r.drawn.as_ref().and_then(|d| d.bent(a, b)) {
+        let pts = d.polyline();
+        let label = match (&r.label, d.texts.first()) {
+            (Some(_), Some(((x, y), size, t))) => {
+                (x + t.chars().count() as f32 * size * 0.25, y - size * 0.3)
+            }
+            _ => pts[pts.len() / 2],
+        };
+        return Some(Route {
+            pts,
+            label,
+            drawn: Some(d),
+        });
+    }
+    let preamble = doc.preamble.iter().flatten();
+    let ortho = r.from == r.to || preamble.into_iter().any(|l| l.contains("linetype ortho"));
+    let mut route = if ortho {
+        ortho_route(a, b)
+    } else {
+        let pts = straight_route(a, b);
+        let label = ((pts[0].0 + pts[1].0) / 2.0, (pts[0].1 + pts[1].1) / 2.0);
+        Route {
+            pts,
+            label,
+            drawn: None,
+        }
+    };
     if r.from == r.to {
         return Some(route);
     }
@@ -93,6 +128,15 @@ pub fn relation_route(doc: &DiagramDoc, r: &Relation) -> Option<Route> {
         .position(|x| x.id == r.id)
         .unwrap_or(0);
     let off = (i as f32 - (n - 1) as f32 / 2.0) * 16.0;
+    if !ortho {
+        let (p, q) = (route.pts[0], route.pts[1]);
+        let len = (q.0 - p.0).hypot(q.1 - p.1).max(0.001);
+        let (dx, dy) = (-(q.1 - p.1) / len * off, (q.0 - p.0) / len * off);
+        for p in route.pts.iter_mut().chain([&mut route.label]) {
+            *p = (p.0 + dx, p.1 + dy);
+        }
+        return Some(route);
+    }
     // Shift across the direction the route leaves its source in.
     let horizontal = (route.pts[0].1 - route.pts[1].1).abs() < 0.5;
     let last = route.pts.len() - 1;

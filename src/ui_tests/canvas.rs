@@ -231,8 +231,7 @@ fn double_click_edits_label_inline(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn relation_click_selects_and_label_edits(cx: &mut TestAppContext) {
     let mut ui = Ui::open(cx);
-    let (a, b) = (ui.shape("c1"), ui.shape("c2"));
-    let route = crate::canvas::ortho_route(&a, &b);
+    let route = ui.doc(|d| crate::canvas::relation_route(d, &d.relations[0]).unwrap());
     let (mx, my) = route.label;
     let p = ui.at(mx, my);
     ui.click_at(p, MouseButton::Left, Default::default());

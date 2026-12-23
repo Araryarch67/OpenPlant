@@ -5,6 +5,7 @@
 //! - text diagrams (sequence, activity, ...): the whole render.
 
 use super::*;
+use crate::model::DrawnLink;
 use crate::plantuml::generate_keyed;
 use crate::services::renderer::{self, Placed, svg_to_png};
 use std::collections::HashMap;
@@ -17,6 +18,8 @@ pub struct Rendered {
     pub full: Option<(String, (f32, f32))>,
     /// Shape id, PlantUML box, standalone SVG (canvas diagrams).
     pub parts: Vec<(String, Placed, String)>,
+    /// Relation id, PlantUML's line (canvas diagrams).
+    pub links: Vec<(String, DrawnLink)>,
     /// Raster scale of `images` (device pixels per diagram unit).
     pub scale: f32,
     /// Shape id (or "" for the full render) -> raster.
@@ -108,6 +111,7 @@ impl OpenPlant {
         };
         let diagram = self.wb.project.active_diagram_id.clone();
         let text_only = self.wb.doc().source.is_some();
+        let relations = self.wb.doc().relations.clone();
         let same = self.live.as_ref().is_some_and(|l| l.diagram == diagram);
         // A diagram switch shows at once; edits wait for a typing pause.
         let delay = if same { 300 } else { 0 };
@@ -128,6 +132,7 @@ impl OpenPlant {
                         diagram,
                         full: None,
                         parts: vec![],
+                        links: vec![],
                         scale,
                         images: HashMap::new(),
                     };
@@ -139,6 +144,7 @@ impl OpenPlant {
                     } else {
                         let by_key: HashMap<&String, &String> =
                             keys.iter().map(|(id, k)| (k, id)).collect();
+                        r.links = renderer::drawn_links(&svg, &relations, &keys);
                         r.parts = renderer::sprites(&svg)
                             .into_iter()
                             .filter_map(|(k, p, s)| Some((by_key.get(&k)?.to_string(), p, s)))
@@ -152,7 +158,7 @@ impl OpenPlant {
                 match result {
                     Ok((mut r, pngs)) => {
                         r.images = this.swap_images(pngs, window, cx);
-                        this.snap_sizes(&r);
+                        this.adopt(&mut r);
                         this.live = Some(r);
                         this.live_err = None;
                     }
@@ -164,8 +170,9 @@ impl OpenPlant {
     }
 
     /// Leaf shapes take PlantUML's size, so the sprite is never stretched
-    /// and hit testing matches what is drawn. Not a user edit: no undo step.
-    fn snap_sizes(&mut self, r: &Rendered) {
+    /// and hit testing matches what is drawn; relations take its lines. Not
+    /// a user edit: no undo step.
+    fn adopt(&mut self, r: &mut Rendered) {
         if r.diagram != self.wb.project.active_diagram_id {
             return;
         }
@@ -181,6 +188,10 @@ impl OpenPlant {
                 s.w = p.w.round().max(20.0);
                 s.h = p.h.round().max(20.0);
             }
+        }
+        let mut links: HashMap<_, _> = std::mem::take(&mut r.links).into_iter().collect();
+        for rel in &mut doc.relations {
+            rel.drawn = links.remove(&rel.id).map(Arc::new);
         }
         if was_clean {
             self.mark_clean();

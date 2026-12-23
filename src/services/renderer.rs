@@ -1,14 +1,14 @@
 //! Real PlantUML through a local `plantuml.jar` (Java): the only renderer.
 //! Previews and exports come from it, and its layout is copied onto the canvas.
 
-use crate::model::DiagramDoc;
+use crate::model::{DiagramDoc, DrawnLink, Relation, parse_color};
 use crate::services::settings::{Settings, config_dir};
 use regex::Regex;
 use std::collections::HashMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 
 pub const JAR_VERSION: &str = "1.2026.10";
 
@@ -141,10 +141,25 @@ pub fn check(text: &str, jar: Option<&Path>) -> (Vec<String>, Option<String>) {
     (issues, kind)
 }
 
+/// System fonts, read once. PlantUML asks for "sans-serif"; where Arial is
+/// missing (most Linux systems) the closest installed one stands in.
+static FONTS: LazyLock<Arc<resvg::usvg::fontdb::Database>> = LazyLock::new(|| {
+    let mut db = resvg::usvg::fontdb::Database::new();
+    db.load_system_fonts();
+    let has = |f: &str| db.faces().any(|face| face.families.iter().any(|(n, _)| n == f));
+    let sans = ["Arial", "Helvetica", "Liberation Sans", "DejaVu Sans", "Noto Sans"];
+    if let Some(f) = sans.into_iter().find(|f| has(f)) {
+        db.set_sans_serif_family(f);
+    }
+    Arc::new(db)
+});
+
 /// Rasterises PlantUML's SVG (preview thumbnails, MCP images).
 pub fn svg_to_png(svg: &str, scale: f32) -> Result<Vec<u8>, String> {
-    let mut opt = resvg::usvg::Options::default();
-    opt.fontdb_mut().load_system_fonts();
+    let opt = resvg::usvg::Options {
+        fontdb: FONTS.clone(),
+        ..Default::default()
+    };
     let tree = resvg::usvg::Tree::from_str(svg, &opt).map_err(|e| e.to_string())?;
     // Huge diagrams: shrink the scale to stay under ~100 MP.
     let area = tree.size().width() * tree.size().height();
@@ -212,6 +227,99 @@ pub fn parse_layout(svg: &str) -> HashMap<String, Placed> {
 
 static DEFS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?s)<defs>.*?</defs>").unwrap());
 
+static FONT_GROUP: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#"<g font-family="[^>]*>"#).unwrap());
+static LINK: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?s)<g class="link"[^>]*data-source-line="(\d+)"[^>]*>(.*?)</g>"#).unwrap()
+});
+static LINK_PART: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"<(path|polygon|text)\b([^>]*)>([^<]*)").unwrap());
+
+/// Every line of PlantUML's SVG, keyed `link:N` by its source line. The
+/// ends are not filled in: the caller knows which shapes they are.
+pub fn links(svg: &str) -> HashMap<String, DrawnLink> {
+    let mut out = HashMap::new();
+    for g in LINK.captures_iter(svg) {
+        let mut link = DrawnLink::default();
+        for e in LINK_PART.captures_iter(&g[2]) {
+            let a: HashMap<&str, &str> = ATTR
+                .captures_iter(e.get(2).unwrap().as_str())
+                .map(|c| (c.get(1).unwrap().as_str(), c.get(2).unwrap().as_str()))
+                .collect();
+            let num = |k: &str| a.get(k).and_then(|v| v.parse::<f32>().ok()).unwrap_or(0.0);
+            let style = |k: &str| {
+                let all = a.get("style").copied().unwrap_or("");
+                all.split(';').find_map(|p| p.strip_prefix(k)?.strip_prefix(':'))
+            };
+            match &e[1] {
+                // Curves only: "M p0 C c c p1 C ...".
+                "path" if link.path.is_empty() => {
+                    let d = a.get("d").copied().unwrap_or("");
+                    if d.chars().any(|c| c.is_alphabetic() && c != 'M' && c != 'C') {
+                        break;
+                    }
+                    link.path = path_points(d);
+                    link.color = style("stroke").and_then(parse_color).unwrap_or(0x181818);
+                    link.width = style("stroke-width").and_then(|w| w.parse().ok()).unwrap_or(1.0);
+                    link.dash = style("stroke-dasharray").and_then(|d| {
+                        let mut n = d.split(',').filter_map(|v| v.trim().parse().ok());
+                        let on = n.next()?;
+                        Some((on, n.next().unwrap_or(on)))
+                    });
+                }
+                "polygon" => {
+                    let points = path_points(a.get("points").copied().unwrap_or(""));
+                    link.heads.push((points, a.get("fill").and_then(|f| parse_color(f))));
+                }
+                "text" => {
+                    let text = e[3]
+                        .replace("&lt;", "<")
+                        .replace("&gt;", ">")
+                        .replace("&quot;", "\"")
+                        .replace("&#160;", " ")
+                        .replace("&amp;", "&");
+                    link.texts.push(((num("x"), num("y")), num("font-size"), text));
+                }
+                _ => {}
+            }
+        }
+        if link.path.len() >= 4 {
+            out.insert(format!("link:{}", &g[1]), link);
+        }
+    }
+    out
+}
+
+/// `links` with their ends: PlantUML may draw a curve from either end.
+pub fn drawn_links(
+    svg: &str,
+    relations: &[Relation],
+    keys: &HashMap<String, String>,
+) -> Vec<(String, DrawnLink)> {
+    let (placed, mut links) = (parse_layout(svg), links(svg));
+    let at = |id: &String| {
+        let p = placed.get(keys.get(id)?)?;
+        Some([p.x, p.y, p.w, p.h])
+    };
+    let gap = |(x, y): (f32, f32), r: &[f32; 4]| {
+        let dx = (r[0] - x).max(x - r[0] - r[2]).max(0.0);
+        dx.hypot((r[1] - y).max(y - r[1] - r[3]).max(0.0))
+    };
+    relations
+        .iter()
+        .filter_map(|r| {
+            let mut link = links.remove(keys.get(&r.id)?)?;
+            let (a, b) = (at(&r.from)?, at(&r.to)?);
+            let (first, last) = (link.path[0], *link.path.last()?);
+            if gap(first, &a) + gap(last, &b) > gap(first, &b) + gap(last, &a) {
+                link.path.reverse();
+            }
+            link.ends = [(r.from.clone(), a), (r.to.clone(), b)];
+            Some((r.id.clone(), link))
+        })
+        .collect()
+}
+
 /// Transparent margin around each sprite so edge strokes aren't clipped.
 pub const SPRITE_PAD: f32 = 2.0;
 
@@ -221,12 +329,14 @@ pub const SPRITE_PAD: f32 = 2.0;
 /// draggable.
 pub fn sprites(svg: &str) -> Vec<(String, Placed, String)> {
     let defs = DEFS.find(svg).map_or("", |m| m.as_str());
+    // The font is set once, on the group around everything.
+    let font = FONT_GROUP.find(svg).map_or("<g>", |m| m.as_str());
     groups(svg)
         .into_iter()
         .map(|(key, p, g)| {
             let d = SPRITE_PAD;
             let frag = format!(
-                r#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="{w}" height="{h}" viewBox="{x} {y} {w} {h}">{defs}{g}</svg>"#,
+                r#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="{w}" height="{h}" viewBox="{x} {y} {w} {h}">{defs}{font}{g}</g></svg>"#,
                 x = p.x - d,
                 y = p.y - d,
                 w = p.w + 2.0 * d,
@@ -345,6 +455,7 @@ pub fn apply_layout(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::RelationKind;
     use crate::plantuml::parse_plantuml;
 
     // Trimmed from real PlantUML 1.2026.10 output.
@@ -365,7 +476,7 @@ mod tests {
         let svg = r##"<svg><g class="entity" data-qualified-name="A" id="e1"><rect x="0" y="0" width="50" height="60" fill="#F1F1F1"/><g data-visibility-modifier="PUBLIC_FIELD"><ellipse cx="8" cy="40" rx="3" ry="3" fill="none"/></g><text x="14" y="44" textLength="30">id</text></g></svg>"##;
         let (_, p, frag) = sprites(svg).remove(0);
         assert_eq!((p.w, p.h), (50.0, 60.0));
-        assert!(frag.contains(">id</text></g></svg>"), "{frag}");
+        assert!(frag.contains(">id</text></g></g></svg>"), "{frag}");
         assert!(svg_to_png(&frag, 1.0).is_ok());
     }
 
@@ -427,7 +538,45 @@ mod tests {
                 .collect();
             assert!(missing.is_empty(), "{missing:?}");
             assert_eq!(apply_layout(&mut doc, &keys, &placed), doc.shapes.len());
+            // Notes swallow their own link; every other line has a drawing.
+            let svg = render_svg(&jar, &text).unwrap();
+            let drawn = drawn_links(&svg, &doc.relations, &keys);
+            let plain = doc.relations.iter().filter(|r| r.kind != RelationKind::NoteLink);
+            assert!(drawn.len() >= plain.count(), "{}", drawn.len());
+            for (id, link) in &drawn {
+                let r = doc.relations.iter().find(|r| &r.id == id).unwrap();
+                let (a, b) = (doc.shape(&r.from).unwrap(), doc.shape(&r.to).unwrap());
+                assert!(link.bent(a, b).is_some());
+            }
         }
+    }
+
+    /// Lines come from PlantUML's picture, follow their shapes, and give up
+    /// once the shapes are somewhere else entirely.
+    #[test]
+    fn lines_follow_their_shapes() {
+        let svg = r##"<svg><g font-family="sans-serif"><g class="entity" data-qualified-name="A" id="e1"><rect x="0" y="0" width="40" height="40" fill="#F1F1F1"/></g><g class="entity" data-qualified-name="B" id="e2"><rect x="0" y="140" width="40" height="40" fill="#F1F1F1"/></g><g class="link" data-entity-1="e2" data-entity-2="e1" id="l1" data-source-line="3" data-link-type="extension"><path d="M20,140 C20,110 20,90 20,58" style="stroke:#F00;stroke-width:1;stroke-dasharray:7,7;" fill="none" id="A-backto-B"/><polygon points="20,40,14,58,26,58,20,40" fill="none" style="stroke:#F00;stroke-width:1;"/><text x="21" y="95" fill="#000" font-size="13" textLength="20">a &lt; b</text></g></g></svg>"##;
+        let mut doc = crate::model::default_project().active().clone();
+        for (s, y) in doc.shapes.iter_mut().zip([0.0, 140.0]) {
+            (s.x, s.y, s.w, s.h) = (0.0, y, 40.0, 40.0);
+        }
+        let keys = [("c1", "A"), ("c2", "B"), ("r1", "link:3")];
+        let keys = keys.map(|(a, b)| (a.to_string(), b.to_string())).into();
+        let (id, link) = drawn_links(svg, &doc.relations, &keys).remove(0);
+        assert_eq!((id.as_str(), link.color, link.dash), ("r1", 0xff0000, Some((7.0, 7.0))));
+        assert_eq!(link.texts[0].2, "a < b");
+        assert_eq!(link.path[0], (20.0, 58.0), "starts at the `from` shape");
+
+        let (a, b) = (&doc.shapes[0].clone(), &mut doc.shapes[1].clone());
+        assert_eq!(link.bent(a, b).as_ref(), Some(&link), "nothing moved");
+        b.x += 20.0;
+        let bent = link.bent(a, b).unwrap();
+        assert_eq!((bent.path[0], bent.path[3]), ((20.0, 58.0), (40.0, 140.0)));
+        assert_ne!(bent.heads, link.heads, "the head turns with the line");
+        assert_eq!(bent.polyline().last(), Some(&(40.0, 140.0)));
+        b.x += 200.0;
+        assert_eq!(link.bent(a, b), None);
+        assert!(sprites(svg)[0].2.contains("sans-serif"));
     }
 
     #[test]

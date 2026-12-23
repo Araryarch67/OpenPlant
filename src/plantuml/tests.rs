@@ -83,6 +83,10 @@ fn notes_attach_and_positions_round_trip() {
         .unwrap();
     assert_eq!(n.note_of.as_deref(), Some(r.id.as_str()));
     assert_eq!(n.label, "hello");
+    // Without any package too.
+    let p = parse_plantuml("@startuml\nclass A\nnote left of A : hi\n@enduml");
+    let n = &p.shapes[1];
+    assert_eq!((n.note_of.as_ref(), n.note_side), (Some(&p.shapes[0].id), Some(Side::Left)));
 }
 
 #[test]
@@ -156,6 +160,7 @@ fn unsupported_lines_are_never_dropped() {
         "A -[hidden]-> B",
         "A <--> B",
         "note right : last",
+        "note right of Nobody : hi",
         "class A\n@enduml\n@startuml\nclass B",
     ] {
         let p = parse_plantuml(&format!("@startuml\n{t}\n@enduml"));

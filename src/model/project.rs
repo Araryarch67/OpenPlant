@@ -163,6 +163,7 @@ pub fn default_project() -> Project {
                 from_mult: None,
                 to_mult: None,
                 arrow: None,
+                drawn: None,
             }],
             preamble: None,
             legend: None,
