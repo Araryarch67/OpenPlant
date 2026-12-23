@@ -247,7 +247,17 @@ pub fn connect_arrows(s: &Shape, xf: &Xf) -> [(f32, f32, f32, f32); 4] {
 pub fn connect_arrow_at(s: &Shape, xf: &Xf, mx: f32, my: f32) -> bool {
     connect_arrows(s, xf)
         .iter()
-        .any(|(x, y, _, _)| (x - mx).abs() <= 9.0 && (y - my).abs() <= 9.0)
+        .any(|(x, y, _, _)| (x - mx).abs() <= 11.0 && (y - my).abs() <= 11.0)
+}
+
+/// Shape plus the strip its arrows sit in: they stay up while the pointer
+/// crosses the gap to them.
+pub fn near_arrows(s: &Shape, xf: &Xf, mx: f32, my: f32) -> bool {
+    let m = 28.0;
+    mx >= xf.sx(s.x) - m
+        && mx <= xf.sx(s.x + s.w) + m
+        && my >= xf.sy(s.y) - m
+        && my <= xf.sy(s.y + s.h) + m
 }
 
 pub fn bbox(doc: &DiagramDoc) -> Option<(f32, f32, f32, f32)> {

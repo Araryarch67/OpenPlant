@@ -37,6 +37,14 @@ pub(crate) fn paint_relation(
             stroke_path(window, &tri, sw, color, None, true);
         }
         Aggregation | Composition => {
+            // The diamond sits at the whole: the `from` end, as in `A o-- B`.
+            let (a, b) = (route.pts[0], route.pts[1]);
+            let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+            let len = (dx * dx + dy * dy).sqrt().max(0.001);
+            let (ux, uy) = (dx / len, dy / len);
+            let at = |d: f32, side: f32| {
+                xf.p(a.0 + ux * d - uy * side, a.1 + uy * d + ux * side)
+            };
             let dia = [at(0.0, 0.0), at(7.0, 5.0), at(14.0, 0.0), at(7.0, -5.0)];
             fill_path(
                 window,

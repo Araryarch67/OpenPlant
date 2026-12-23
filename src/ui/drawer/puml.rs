@@ -50,7 +50,7 @@ impl OpenPlant {
                         self.check_label(
                             "puml-follow",
                             self.puml_follow,
-                            "Live update dari canvas",
+                            "Live update from canvas",
                             cx,
                         )
                         .on_click(cx.listener(|this, _, _, cx| {

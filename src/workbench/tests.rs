@@ -284,3 +284,29 @@ fn default_edge_and_toolbox_follow_kinds() {
     wb.add_diagram("Use Case");
     assert_eq!(&wb.open_groups[..4], &[false, true, false, false]);
 }
+
+/// An actor (or class) can be connected to every element of the toolbox, and
+/// PlantUML accepts the result.
+#[test]
+fn connected_elements_of_every_kind_are_valid() {
+    use crate::model::toolbox::{TOOL_GROUPS, ToolKind};
+    use crate::services::renderer::{installed_jar, validate};
+    let jar = installed_jar(&Default::default());
+    for source in ["Actor", "Class", "Package", "Usecase"] {
+        let mut wb = Workbench::new();
+        let from = wb.add_shape(source, 0.0, 0.0, None);
+        let tools: Vec<&str> = TOOL_GROUPS
+            .iter()
+            .flat_map(|g| g.tools)
+            .filter(|t| t.kind == ToolKind::Node)
+            .map(|t| t.label)
+            .collect();
+        for tool in &tools {
+            wb.add_connected(&from, tool, 300.0, 300.0);
+        }
+        assert_eq!(wb.doc().relations.len(), tools.len() + 1);
+        let text = crate::plantuml::generate_plantuml(wb.doc());
+        let issues = validate(&text, jar.as_deref());
+        assert!(issues.is_empty(), "{source}: {issues:?}\n{text}");
+    }
+}

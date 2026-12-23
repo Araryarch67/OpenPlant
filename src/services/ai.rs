@@ -27,15 +27,19 @@ pub struct AiState {
     pub key: Entity<InputState>,
     pub model: Entity<InputState>,
     pub local_model: String,
-    pub local_models: Vec<String>,
+    /// Leaked once per refresh: the dropdown takes static options.
+    pub local_models: &'static [&'static str],
     pub models_error: String,
+    /// Asking Ollama for its models.
+    pub loading: bool,
+    /// The running generation; dropping it stops it.
+    pub task: Option<Task<()>>,
     pub busy: bool,
     pub error: String,
     pub status: String,
-    pub settings_open: bool,
     /// Change the open diagram instead of starting a new one.
     pub refine: bool,
-    /// One line per agent step, shown under the Generate button.
+    /// One line per agent step; the latest shows next to the button.
     pub log: Vec<String>,
 }
 
@@ -49,8 +53,7 @@ impl AiState {
             local: s.ai_provider != "cloud",
             prompt: cx.new(|cx| {
                 TextareaState::new(window, cx)
-                    .default_value("An online shop with customers, orders and products")
-                    .placeholder("e.g. An online shop with customers, orders and products")
+                    .placeholder("A library where members borrow books and pay late fees")
             }),
             endpoint: field(&s.ai_endpoint, "https://api.openai.com/v1", window, cx),
             local_endpoint: field(
@@ -70,12 +73,13 @@ impl AiState {
             },
             model: field(&s.ai_model, "gpt-4o-mini", window, cx),
             local_model: s.ai_local_model.clone(),
-            local_models: vec![],
+            local_models: &[],
             models_error: String::new(),
+            loading: false,
+            task: None,
             busy: false,
             error: String::new(),
             status: String::new(),
-            settings_open: false,
             refine: false,
             log: vec![],
         }
@@ -92,6 +96,8 @@ impl OpenPlant {
     pub fn ai_refresh_models(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let root = api_root(&self.ai.local_endpoint.read(cx).value());
         self.ai.models_error.clear();
+        self.ai.loading = true;
+        cx.notify();
         let task = cx.background_executor().spawn(async move {
             let mut res = ureq::get(&format!("{root}/api/tags"))
                 .call()
@@ -111,17 +117,21 @@ impl OpenPlant {
         cx.spawn_in(window, async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |this, cx| {
+                this.ai.loading = false;
                 match result {
                     Ok(names) => {
                         if !names.is_empty() && !names.contains(&this.ai.local_model) {
                             this.ai.local_model = names[0].clone();
                         }
-                        this.ai.local_models = names;
+                        let names: Vec<&'static str> =
+                            names.into_iter().map(|n| &*n.leak()).collect();
+                        this.ai.local_models = names.leak();
                     }
                     Err(_) => {
-                        this.ai.local_models.clear();
+                        this.ai.local_models = &[];
                         this.ai.models_error =
-                            "Ollama tidak terjangkau. Jalankan `ollama serve` dulu.".into();
+                            "Ollama is not running. Start it and press Refresh, or use a cloud API."
+                                .into();
                     }
                 }
                 cx.notify();
@@ -130,10 +140,44 @@ impl OpenPlant {
         .detach();
     }
 
+    /// What keeps Generate from running, in words that say how to fix it.
+    pub fn ai_missing(&self, cx: &App) -> Option<&str> {
+        let ai = &self.ai;
+        if !ai.local {
+            return ai
+                .model
+                .read(cx)
+                .value()
+                .trim()
+                .is_empty()
+                .then_some("Enter a model name on the right.");
+        }
+        if !ai.models_error.is_empty() {
+            Some(&ai.models_error)
+        } else if ai.loading {
+            Some("Looking for Ollama models…")
+        } else if ai.local_models.is_empty() {
+            Some("Ollama has no models yet. Run \"ollama pull llama3.1\", then press Refresh.")
+        } else {
+            None
+        }
+    }
+
+    pub fn ai_stop(&mut self, cx: &mut Context<Self>) {
+        self.ai.task = None;
+        self.ai.busy = false;
+        self.ai.status = "Stopped. Nothing was changed.".into();
+        cx.notify();
+    }
+
     /// Agent loop: draft -> check (OpenPlant parser + real PlantUML) -> feed
     /// the problems back -> fix, up to `MAX_STEPS` rounds. Each round is
     /// logged in the AI tab; the best parseable draft lands on the canvas.
     pub fn ai_generate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let no_prompt = self.ai.prompt.read(cx).value().trim().is_empty();
+        if self.ai.busy || no_prompt || self.ai_missing(cx).is_some() {
+            return;
+        }
         let local = self.ai.local;
         let base = if local {
             self.ai.local_endpoint.read(cx).value()
@@ -160,16 +204,10 @@ impl OpenPlant {
         self.settings.ai_model = self.ai.model.read(cx).value().to_string();
         self.settings.ai_local_model = self.ai.local_model.clone();
         self.settings.save();
-        if model.is_empty() {
-            self.ai.error = if local {
-                "Pilih dulu model Ollama lokal.".into()
-            } else {
-                "Isi nama model.".into()
-            };
-            cx.notify();
-            return;
-        }
-        let user = if self.ai.refine {
+        // Where the result goes, even if another diagram is opened meanwhile.
+        let refine = self.ai.refine;
+        let target = self.wb.project.active_diagram_id.clone();
+        let user = if refine {
             let current: String = generate_plantuml(self.wb.doc())
                 .lines()
                 .filter(|l| !l.trim_start().starts_with("' pos"))
@@ -192,7 +230,7 @@ impl OpenPlant {
             key: (!local).then_some(key),
             model,
         };
-        cx.spawn_in(window, async move |this, cx| {
+        self.ai.task = Some(cx.spawn_in(window, async move |this, cx| {
             let log = |cx: &mut AsyncWindowContext, line: String| {
                 let _ = this.update(cx, |this, cx| {
                     this.ai.log.push(line);
@@ -250,6 +288,11 @@ impl OpenPlant {
                 this.ai.busy = false;
                 match (best, failure) {
                     (Some((text, left)), _) => {
+                        if refine {
+                            this.wb.activate_diagram(&target);
+                        } else {
+                            this.wb.add_diagram("Class");
+                        }
                         let what = if this.wb.load_plantuml(&text, kind.as_deref()) {
                             this.layout_if_unplaced(&text, window, cx);
                             let d = this.wb.doc();
@@ -273,8 +316,7 @@ impl OpenPlant {
                 }
                 cx.notify();
             });
-        })
-        .detach();
+        }));
     }
 }
 

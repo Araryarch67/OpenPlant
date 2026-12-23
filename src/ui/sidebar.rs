@@ -131,9 +131,9 @@ impl OpenPlant {
                         .child(div().flex_1().truncate().child(label))
                         .tooltip(move |w, cx| {
                             Tooltip::new(if edge {
-                                "Klik lalu klik 2 shape — atau drag ke canvas"
+                                "Click, then click 2 shapes, or drag onto the canvas"
                             } else {
-                                "Klik lalu klik canvas — atau drag ke canvas"
+                                "Click, then click the canvas, or drag onto it"
                             })
                             .build(w, cx)
                         })

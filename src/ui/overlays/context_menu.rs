@@ -1,7 +1,7 @@
 //! Canvas context menu with Add / Add Diagram submenus.
 
 use crate::app::*;
-use crate::model::toolbox::DIAGRAM_KINDS;
+use crate::model::toolbox::{DIAGRAM_KINDS, TOOL_GROUPS, ToolKind};
 use crate::theme::*;
 use crate::ui::icons::*;
 use crate::ui::*;
@@ -9,12 +9,77 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 impl OpenPlant {
+    /// Every element of the toolbox, to create at the end of a connect arrow.
+    fn connect_menu(&self, m: &CtxMenu, from: &str, cx: &mut Context<Self>) -> AnyElement {
+        let (wx, wy) = (m.wx, m.wy);
+        let mut panel = popup_panel()
+            .id("connect-menu")
+            .test_support()
+            .w(px(330.))
+            .p(px(8.))
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(
+                div()
+                    .px(px(8.))
+                    .text_size(px(12.))
+                    .text_color(c(MUTED))
+                    .child("Connect to a new element"),
+            );
+        for g in TOOL_GROUPS {
+            let mut grid = div().grid().grid_cols(2);
+            for t in g.tools.iter().filter(|t| t.kind == ToolKind::Node) {
+                let (tool, from) = (t.label, from.to_string());
+                grid = grid.child(
+                    div()
+                        .id(eid(format!("connect-{tool}")))
+                        .test_support()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .px(px(8.))
+                        .py(px(5.))
+                        .rounded(px(6.))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(c(HOVER)))
+                        .child(
+                            div()
+                                .w(px(18.))
+                                .flex()
+                                .justify_center()
+                                .child(tool_icon(tool, false)),
+                        )
+                        .child(tool)
+                        .on_click(cx.listener(move |this, _, w, cx| {
+                            this.ctx_menu = None;
+                            let id = this.wb.add_connected(&from, tool, wx, wy);
+                            this.begin_edit(EditTarget::Shape(id), w, cx);
+                            cx.notify();
+                        })),
+                );
+            }
+            panel = panel.child(sep()).child(grid);
+        }
+        deferred(
+            anchored()
+                .position(point(px(m.x), px(m.y)))
+                .snap_to_window()
+                .child(panel),
+        )
+        .with_priority(3)
+        .into_any_element()
+    }
+
     pub(crate) fn context_menu(
         &self,
         m: &CtxMenu,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        if let Some(from) = &m.connect_from {
+            return self.connect_menu(m, from, cx);
+        }
         const W: f32 = 240.0;
         let vw = f32::from(window.viewport_size().width);
         let x = m.x.min(vw - W - 8.0);

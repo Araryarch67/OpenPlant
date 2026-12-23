@@ -94,7 +94,7 @@ fn class_bodies_and_member_lines() {
     let user = d.shapes.iter().find(|s| s.label == "User").unwrap();
     assert_eq!(
         user.members,
-        ["+name: String", "+login(): bool", "-age: int"]
+        ["+name: String", "--", "+login(): bool", "-age: int"]
     );
     let b = user.class_box();
     assert_eq!((b.attrs.len(), b.ops.len()), (2, 1));
@@ -140,4 +140,71 @@ fn relation_multiplicities_round_trip() {
             .collect::<Vec<_>>()
     };
     assert_eq!(mults(&again.relations), mults(&d.relations));
+}
+
+/// Whatever the canvas cannot hold must be reported, never dropped: the
+/// caller then keeps the text as it is.
+#[test]
+fn unsupported_lines_are_never_dropped() {
+    for t in [
+        "class A extends B",
+        "class A #red",
+        "class A <<X>> <<Y>>",
+        "class A { x }",
+        "class Foo<T>",
+        "class com.x.Y",
+        "interface I extends J {\n+a()\n}",
+        "usecase U {\n}",
+        "A::x --> B::y",
+        "com.x.Y --> Z",
+        "note right : last",
+        "class A\n@enduml\n@startuml\nclass B",
+    ] {
+        let p = parse_plantuml(&format!("@startuml\n{t}\n@enduml"));
+        assert!(!p.skipped.is_empty(), "silently dropped: {t}");
+    }
+}
+
+#[test]
+fn declarations_round_trip() {
+    let body = r##"class "Order Item" as OI <<Entity>> #fee2e2;line:e57474;text:67b0e8;line.dashed {
+  +x
+  --
+  +y()
+}
+class "<size:20><font:Arial, sans-serif>Big\n<size:20><font:Arial, sans-serif>Two" as B
+abstract class "Base" as Base <<Svc>>
+node "Web" as W <<device>>
+rectangle "Group" as G #dbeafe {
+note right of OI #fefce8
+  hi
+end note
+package "P" as P
+}
+OI o-- B
+OI *-- "2" Base"##;
+    let mut wb = crate::workbench::Workbench::new();
+    for _ in 0..2 {
+        let p = parse_plantuml(&format!("@startuml\n' my comment\n{body}\nB --o Base\n@enduml"));
+        assert!(p.skipped.is_empty(), "{:?}", p.skipped);
+        wb.replace_from_plantuml(p);
+    }
+    let text = generate_plantuml(wb.doc());
+    for line in body.lines().filter(|l| !l.starts_with("note") && *l != "}") {
+        assert!(text.contains(line.trim()), "{line}\n---\n{text}");
+    }
+    assert!(text.contains("' my comment"));
+    assert!(text.contains("note right of OI #fefce8"), "{text}");
+    assert!(text.contains("Base o-- B"), "diamond stays at Base: {text}");
+    let jar = crate::services::renderer::installed_jar(&Default::default());
+    let issues = crate::services::renderer::validate(&text, jar.as_deref());
+    assert!(issues.is_empty(), "{issues:?}\n{text}");
+}
+
+#[test]
+fn lone_actors_are_not_a_sequence_diagram() {
+    let p = parse_plantuml("@startuml\nactor A\nactor B\nA --> B\n@enduml");
+    let mut wb = crate::workbench::Workbench::new();
+    wb.replace_from_plantuml(p);
+    assert!(generate_plantuml(wb.doc()).contains("allowmixing"));
 }

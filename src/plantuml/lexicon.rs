@@ -1,6 +1,6 @@
 //! Tokens of the supported PlantUML subset: arrows, keywords, line patterns.
 
-use crate::model::{RelationKind, ShapeKind};
+use crate::model::{Dash, RelationKind, ShapeKind, ShapeStyle};
 use regex::Regex;
 use std::sync::LazyLock;
 
@@ -123,7 +123,10 @@ re!(COLON_D, r"^:([^:]+):(?:\s+as\s+(\S+))?$");
 
 re!(PAREN_D, r"^\(([^()]+)\)(?:\s+as\s+(\S+))?$");
 
-re!(BARE, r"^(\S+)(?:\s+as\s+(\S+))?$");
+re!(BRACKET_D, r"^\[([^\[\]]+)\](?:\s+as\s+(\S+))?$");
+
+// Dots make packages and `<` generics in PlantUML; the canvas has neither.
+re!(BARE, r#"^([^\s.<>:;(){}\[\]#"]+)(?:\s+as\s+(\S+))?$"#);
 
 re!(SKIN_BLOCK, r"^skinparam\s+\w+\s*\{\s*$");
 
@@ -134,16 +137,16 @@ re!(
     r"^'\s*(?:@pos\s+|pos\s+)(\S+)\s*:\s*(-?\d+)\s*,\s*(-?\d+)(?:\s+tool=(.+))?$"
 );
 
-re!(TITLE, r"^(?:title|caption)\s+(.+)$");
+re!(TITLE, r"^title\s+(.+)$");
 
 re!(
     PREAMBLE,
-    r"^(skinparam|header|footer|hide|show|allow_mixing|allowmixing|!theme|left to right direction|top to bottom direction)\b"
+    r"^(skinparam|caption|header|footer|hide|show|allow_mixing|allowmixing|!theme|left to right direction|top to bottom direction)\b"
 );
 
 re!(
     NOTE_START,
-    r"^note\s+(right|left|top|bottom)\s+of\s+(\S+)\s*$"
+    r"^note\s+(right|left|top|bottom)\s+of\s+([^\s:#]+)\s*(#\S+)?\s*(?::\s*(.+))?$"
 );
 
 re!(ABSTRACT, r"^abstract(?:\s+class)?\s+(.+)$");
@@ -155,9 +158,11 @@ re!(
     r"^(\([^()]+\)|:[^:]+:|\[[^\[\]]+\])(?:\s+as\s+(\S+))?$"
 );
 
-re!(NOTE_SINGLE, r"^(left|right|top|bottom)\s*:\s*(.+)$");
-
 re!(STEREO, r"<<\s*([^<>]+?)\s*>>");
+
+// ` #fee2e2;line:e57474;line.dashed` at the end of a declaration.
+re!(INLINE_STYLE, r#"^(.*\S)\s+#([^\s"{}]+)$"#);
+re!(FONT_TAGS, r"^(?:<size:(\d+)>)?(?:<font:([^<>]+)>)?");
 
 re!(OPEN_BRACE_END, r"\{\s*$");
 
@@ -183,16 +188,41 @@ pub(crate) fn strip_alias(a: Option<regex::Match>) -> Option<String> {
 }
 
 pub(crate) fn parse_decl_rest(rest: &str) -> Option<(String, Option<String>)> {
-    let r = OPEN_BRACE_END.replace(rest.trim(), "").trim().to_string();
+    let r = rest.trim();
+    let r = r.strip_suffix("{}").unwrap_or(r);
+    let r = OPEN_BRACE_END.replace(r, "").trim().to_string();
     if r.is_empty() {
         return None;
     }
-    for re in [&*QUOTED, &*COLON_D, &*PAREN_D, &*BARE] {
+    for re in [&*QUOTED, &*COLON_D, &*PAREN_D, &*BRACKET_D, &*BARE] {
         if let Some(c) = re.captures(&r) {
             return Some((c[1].trim().to_string(), strip_alias(c.get(2))));
         }
     }
     None
+}
+
+/// Inline style after the `#`: `fee2e2;line:e57474;text:67b0e8;line.dashed`.
+/// `None` for anything the style editor cannot hold (named colors, gradients).
+pub(crate) fn parse_style(spec: &str) -> Option<ShapeStyle> {
+    let hex = |v: &str| {
+        let v = v.trim_start_matches('#');
+        (v.len() == 6 && v.chars().all(|c| c.is_ascii_hexdigit()))
+            .then(|| format!("#{}", v.to_lowercase()))
+    };
+    let mut st = ShapeStyle::default();
+    for part in spec.split(';').filter(|p| !p.is_empty()) {
+        match part.split_once(':') {
+            Some(("line", v)) => st.stroke = Some(hex(v)?),
+            Some(("text", v)) => st.text = Some(hex(v)?),
+            Some(("back", v)) => st.fill = Some(hex(v)?),
+            Some(_) => return None,
+            None if part == "line.dashed" => st.dash = Some(Dash::Dashed),
+            None if part == "line.dotted" => st.dash = Some(Dash::Dotted),
+            None => st.fill = Some(hex(part)?),
+        }
+    }
+    Some(st)
 }
 
 /// Strip docs wrappers on relation operands: `:A:` `(UC)` `[C]` -> plain name.

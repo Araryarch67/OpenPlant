@@ -6,7 +6,7 @@ Fokus: cepat, ringan, offline-first, dengan sinkronisasi dua arah PlantUML di ka
 
 ![license](https://img.shields.io/badge/license-AGPL--3.0--or--later-blue)
 ![rust](https://img.shields.io/badge/built_with-Rust-orange)
-![platform](https://img.shields.io/badge/platform-Linux-lightgrey)
+![platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS-lightgrey)
 
 ## Daftar Isi
 
@@ -44,7 +44,7 @@ Fokus: cepat, ringan, offline-first, dengan sinkronisasi dua arah PlantUML di ka
 ## Persyaratan
 
 - Rust stable terbaru (`rustup update`)
-- Linux dengan GPU/wgpu yang berfungsi (pengembangan utama di Hyprland/Arch)
+- Windows, Linux, atau macOS dengan GPU yang berfungsi (ketiganya dibangun dan diuji di CI)
 - Build pertama lambat (~5 menit: kompilasi GPUI + wgpu); build incremental hanya hitungan detik
 - **Wajib:** Java 11+ (`plantuml.jar` diunduh dari halaman setup saat pertama dibuka). Tanpa itu diagram tidak dirender.
 - Direktori `target/` debug bisa ~9 GB — `cargo clean` untuk merebut kembali ruang disk
@@ -84,7 +84,7 @@ $XDG_CONFIG_HOME/openplant/settings.json
 2. Klik-drag di kanvas untuk menaruh shape; untuk edge, drag dari shape sumber ke shape target.
 3. Edit label dengan `F2` / `Enter`, atau lewat panel Properties.
 4. Atur gaya (fill, stroke, font, dash) lewat Styles editor.
-5. Simpan sebagai `project.json` (`Ctrl+S`) atau sebagai `.puml` (`Save As`), export SVG/PNG dari menu/diagram aktif.
+5. `Ctrl+S` menulis balik ke file yang dibuka, `.json` maupun `.puml`. `Save As` memilih format dari ekstensi nama file. Export SVG/PNG/PlantUML ada di menu File. New, Open, dan menutup jendela bertanya dulu kalau ada perubahan yang belum disimpan.
 6. Gunakan drawer PlantUML untuk melihat/mengedit teks dan sinkronisasi langsung ke kanvas.
 
 ## Format File
@@ -93,8 +93,8 @@ Dua format yang didukung:
 
 | Format | Ekstensi | Isi |
 |---|---|---|
-| Project | `.json` | Project, model tree, dan semua diagram (`camelCase` JSON) |
-| PlantUML | `.puml` | Teks PlantUML. Class/use case/component/deployment jadi shape di kanvas; diagram lain disimpan sebagai teks |
+| Project | `.json` | Project, model tree, semua diagram, dokumentasi, dan atribut elemen (`camelCase` JSON) |
+| PlantUML | `.puml` | Teks PlantUML. Class/use case/component/deployment jadi shape di kanvas; diagram lain disimpan sebagai teks. Satu file satu diagram, tanpa dokumentasi elemen |
 
 Contoh project default berisi diagram `Main` dengan `Customer —places→ Order`. Contoh PlantUML kompleks ada di `sample-puml/enterprise-library-management.puml`.
 
@@ -103,7 +103,8 @@ Contoh project default berisi diagram `Main` dengan `Customer —places→ Order
 - Parser subset sendiri di `src/plantuml/` memetakan teks ke shape yang bisa di-drag — grouped layout, notes, komentar `' pos`, `title`, `legend`, `preamble`.
 - PlantUML sendiri yang menentukan jenis diagram (`data-diagram-type` di SVG-nya). Hanya CLASS dan DESCRIPTION yang jadi shape; selebihnya (mis. `Alice -> Bob`, yang bagi PlantUML adalah sequence) atau teks dengan baris yang tidak dikenali parser disimpan utuh sebagai teks.
 - Engine PlantUML wajib: saat pertama dibuka, kalau Java atau `plantuml.jar` belum ada, muncul halaman **Set up PlantUML** yang mengunduh jar resmi ke `~/.config/openplant/plantuml.jar`. Lokasi lain bisa lewat `PLANTUML_JAR` atau `plantumlJar` di `settings.json`.
-- File `.puml` tanpa komentar `' pos` otomatis di-layout oleh PlantUML. Posisi dan warna disalin ke kanvas (satu langkah undo). Tombol **Layout like PlantUML** di drawer melakukan hal yang sama secara manual.
+- File `.puml` tanpa komentar `' pos` otomatis di-layout oleh PlantUML. Posisinya disalin ke kanvas (satu langkah undo). Tombol **Layout like PlantUML** di drawer melakukan hal yang sama secara manual.
+- Gaya dari Styles editor (fill, garis, teks, dash, font) dan stereotype ditulis sebagai sintaks PlantUML (`#fee2e2;line:e57474`, `<<Entity>>`), jadi ikut di render, export, dan file `.puml`. Alias dan komentar dari teks asli dipertahankan.
 - Error PlantUML (dengan nomor baris) tampil di bawah kanvas sambil tetap menampilkan render terakhir yang valid.
 - Teks yang di-generate otomatis menambahkan `allowmixing` saat class dicampur dengan actor/usecase/component, sehingga diagram drag-and-drop tetap valid di PlantUML.
 - Round-trip (`parse → layout → generate → parse`) diuji terhadap file di `sample-puml/`.
@@ -130,7 +131,7 @@ Agen bekerja paling banyak 3 putaran: draft PlantUML → cek dengan PlantUML asl
 |---|---|
 | `plantuml_guide` | Subset PlantUML yang didukung (elemen, member class, relasi, multiplicity, note). |
 | `read_diagrams` | Baca `.puml` atau semua diagram di project `.json` sebagai PlantUML (dengan baris `' pos`). |
-| `write_diagram` | Validasi lalu simpan ke `.puml`, atau ke satu diagram dalam project `.json` (dibuat bila belum ada). Ditolak bila tidak valid, kecuali `force: true`. Tanpa `' pos`, layout memakai PlantUML. |
+| `write_diagram` | Validasi lalu simpan ke `.puml`, atau ke satu diagram dalam project `.json` (dibuat bila belum ada). Balasannya menyebut baris yang membuat diagram disimpan sebagai teks alih-alih shape. Ditolak bila tidak valid, kecuali `force: true`. Tanpa `' pos`, layout memakai PlantUML. |
 | `validate_plantuml` | Error PlantUML asli dengan nomor baris. |
 | `parse_plantuml` | JSON elemen (termasuk members) dan relasi (termasuk multiplicity). |
 | `render_plantuml` | Render dengan PlantUML; mengembalikan gambar PNG agar agen bisa melihat hasilnya, atau menulis `.svg`/`.png` ke `output_path`. |

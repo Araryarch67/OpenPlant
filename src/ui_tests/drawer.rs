@@ -127,10 +127,6 @@ fn markdown_tab_edits_and_previews(cx: &mut TestAppContext) {
 fn ai_tab_controls(cx: &mut TestAppContext) {
     let mut ui = Ui::open(cx);
     ui.click(id("strip-ai"));
-    // Provider choice is folded behind the "Local · model" link.
-    assert!(!ui.exists(id("ai-prov-1")));
-    ui.click("ai-settings");
-    assert!(ui.read(|a| a.ai.settings_open));
     ui.click(id("ai-prov-1"));
     assert!(!ui.read(|a| a.ai.local), "Cloud API selected");
     ui.click(("ai-ex", 1usize));
@@ -138,5 +134,63 @@ fn ai_tab_controls(cx: &mut TestAppContext) {
     assert_eq!(
         prompt.read_with(ui.cx, |s, _| s.value().to_string()),
         crate::services::ai::EXAMPLES[1]
+    );
+    assert!(!ui.exists(("ai-ex", 1usize)), "examples only help an empty prompt");
+    ui.click(id("ai-mode-1"));
+    assert!(ui.read(|a| a.ai.refine));
+
+    // Generate says what is missing and does nothing until it is there.
+    let model = ui.read(|a| a.ai.model.clone());
+    ui.update(|_, w, cx| model.update(cx, |s, cx| s.set_value("", w, cx)));
+    ui.click("ai-generate");
+    assert!(!ui.read(|a| a.ai.busy));
+    assert!(ui.update(|a, _, cx| a.ai_missing(cx).is_some()));
+}
+
+/// A stand-in for an OpenAI-compatible API that answers one request.
+fn fake_llm(reply: &'static str) -> String {
+    use std::io::{Read, Write};
+    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/v1", server.local_addr().unwrap());
+    std::thread::spawn(move || {
+        let (mut s, _) = server.accept().unwrap();
+        s.set_read_timeout(Some(std::time::Duration::from_millis(300))).ok();
+        let mut buf = [0u8; 65536];
+        while matches!(s.read(&mut buf), Ok(n) if n > 0) {}
+        let body = serde_json::json!({"choices": [{"message": {"content": reply}}]}).to_string();
+        let head = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close";
+        write!(s, "{head}\r\nContent-Length: {}\r\n\r\n{body}", body.len()).ok();
+    });
+    url
+}
+
+#[gpui_kit::test]
+fn ai_result_opens_as_a_new_diagram(cx: &mut TestAppContext) {
+    let mut ui = Ui::open(cx);
+    ui.cx.executor().allow_parking();
+    let url = fake_llm("@startuml\nclass Book\nclass Member\nMember --> Book\n@enduml");
+    ui.click(id("strip-ai"));
+    ui.click(id("ai-prov-1"));
+    ui.click(("ai-ex", 1usize));
+    let (endpoint, model) = ui.read(|a| (a.ai.endpoint.clone(), a.ai.model.clone()));
+    ui.update(|_, w, cx| {
+        endpoint.update(cx, |s, cx| s.set_value(url, w, cx));
+        model.update(cx, |s, cx| s.set_value("test", w, cx));
+    });
+    ui.click("ai-generate");
+    for _ in 0..100 {
+        if !ui.read(|a| a.ai.busy) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        ui.settle();
+    }
+    assert_eq!(ui.read(|a| a.ai.error.clone()), "");
+    assert_eq!(ui.read(|a| a.wb.project.diagrams.len()), 2);
+    assert!(ui.doc(|d| d.shapes.iter().any(|s| s.label == "Book")));
+    assert_eq!(
+        ui.read(|a| a.wb.project.diagrams["diag1"].shapes.len()),
+        2,
+        "the open diagram is untouched"
     );
 }

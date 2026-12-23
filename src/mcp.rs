@@ -6,10 +6,10 @@ use crate::model::Project;
 use crate::plantuml::{GUIDE, generate_keyed, generate_plantuml, parse_plantuml};
 use crate::services::renderer::svg_to_png;
 use crate::services::renderer::{
-    apply_layout, diagram_type, installed_jar, parse_layout, render_svg, validate,
+    apply_layout, check, installed_jar, parse_layout, render_svg, validate,
 };
 use crate::services::settings::Settings;
-use crate::workbench::Workbench;
+use crate::workbench::{Workbench, fits_canvas};
 use serde_json::{Value, json};
 use std::io::{BufRead, Write};
 
@@ -211,7 +211,7 @@ fn call(name: &str, args: &Value, settings: &Settings) -> Result<Vec<Value>, Str
         "write_diagram" => {
             let path = args["path"].as_str().ok_or("missing 'path'")?;
             let text = args["text"].as_str().ok_or("missing 'text'")?;
-            let issues = validate(text, jar.as_deref());
+            let (issues, kind) = check(text, jar.as_deref());
             if !issues.is_empty() && !args["force"].as_bool().unwrap_or(false) {
                 return Err(format!(
                     "Not written, fix these first (or pass force: true):\n{}",
@@ -219,13 +219,24 @@ fn call(name: &str, args: &Value, settings: &Settings) -> Result<Vec<Value>, Str
                 ));
             }
             let parsed = parse_plantuml(text);
-            let summary = format!(
-                "{} elements, {} relations",
-                parsed.shapes.len(),
-                parsed.relations.len()
-            );
+            let on_canvas = fits_canvas(&parsed, kind.as_deref());
+            let summary = if on_canvas {
+                format!(
+                    "{} elements, {} relations",
+                    parsed.shapes.len(),
+                    parsed.relations.len()
+                )
+            } else if parsed.skipped.is_empty() {
+                "kept as text".to_string()
+            } else {
+                format!(
+                    "kept as text, not as canvas shapes, because of: {}",
+                    parsed.skipped.join(" | ")
+                )
+            };
             if is_project(path) {
-                let mut wb = if std::path::Path::new(path).exists() {
+                let exists = std::path::Path::new(path).exists();
+                let mut wb = if exists {
                     load_project(path)?
                 } else {
                     Workbench::new()
@@ -233,18 +244,28 @@ fn call(name: &str, args: &Value, settings: &Settings) -> Result<Vec<Value>, Str
                 let want = args["diagram"].as_str();
                 match find_diagram(&wb, want) {
                     Some(id) => wb.project.active_diagram_id = id,
+                    // A new project's sample diagram becomes the asked one.
+                    None if !exists => {
+                        let id = wb.project.active_diagram_id.clone();
+                        wb.rename_node(&id, want.unwrap_or("Main"));
+                    }
                     None => {
                         wb.add_diagram("Class");
                         let id = wb.project.active_diagram_id.clone();
                         wb.rename_node(&id, want.unwrap_or("Main"));
                     }
                 }
-                let kind = jar.as_deref().and_then(|j| diagram_type(j, text));
+                // Loading renames the diagram to its title; the next write
+                // must still find it under the name the agent knows.
+                let name = (exists || want.is_some()).then(|| wb.project.active().name.clone());
                 if wb.load_plantuml(text, kind.as_deref()) {
                     auto_layout(wb.project.active_mut(), text, jar.as_deref());
                 }
-                wb.project.modified = false;
-                let json = serde_json::to_string_pretty(&wb.project).map_err(|e| e.to_string())?;
+                if let Some(name) = name {
+                    let id = wb.project.active_diagram_id.clone();
+                    wb.rename_node(&id, &name);
+                }
+                let json = serde_json::to_string_pretty(&wb.to_save()).map_err(|e| e.to_string())?;
                 std::fs::write(path, json).map_err(|e| format!("{path}: {e}"))?;
                 let name = wb.project.active().name.clone();
                 Ok(vec![text_block(format!(
@@ -450,6 +471,19 @@ mod tests {
             json!({"path": proj, "diagram": "billing"}),
         );
         assert!(!err && v.starts_with("valid"), "{v}");
+        assert_eq!(read.matches("## ").count(), 1, "no sample left: {read}");
+
+        // A title doesn't rename the diagram: writing again hits the same one.
+        let titled = text.replace("@startuml\n", "@startuml\ntitle Orders\n");
+        for _ in 0..2 {
+            let args = json!({"path": proj, "text": titled, "diagram": "Billing"});
+            let (err, msg) = tool("write_diagram", args);
+            assert!(!err, "{msg}");
+        }
+        let (_, read) = tool("read_diagrams", json!({"path": proj}));
+        assert_eq!(read.matches("## ").count(), 1, "{read}");
+        assert!(read.contains("## Billing") && read.contains("title Orders"));
+
         let (_, guide) = tool("plantuml_guide", json!({}));
         assert!(guide.contains("multiplicities"));
         let _ = std::fs::remove_dir_all(&dir);

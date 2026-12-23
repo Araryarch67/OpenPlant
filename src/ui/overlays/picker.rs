@@ -5,7 +5,6 @@ use crate::model::*;
 use crate::theme::*;
 use crate::ui::icons::*;
 use crate::ui::*;
-use crate::workbench::*;
 use gpui_kit::*;
 
 impl OpenPlant {

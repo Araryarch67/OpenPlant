@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::model::Dash;
-use crate::workbench::AttrValue;
+use crate::plantuml::generate_plantuml;
 use gpui_kit::{MouseButton, TestAppContext, point, px};
 
 fn select(ui: &mut Ui, shape: &str) {
@@ -84,12 +84,11 @@ fn property_fields_edit_the_model(cx: &mut TestAppContext) {
     ui.click(("pick", 3usize));
     assert!(!ui.exists("picker"));
     let st = ui.read(|a| {
-        a.wb.node_attrs
-            .get("c1")
-            .and_then(|m| m.get("stereotype"))
-            .cloned()
+        a.wb.attr_text("c1", "stereotype")
     });
-    assert!(matches!(st, Some(AttrValue::Text(t)) if !t.is_empty()));
+    let puml = ui.doc(generate_plantuml);
+    assert!(puml.contains("abstract class"), "{puml}");
+    assert!(puml.contains(&format!("<<{}>>", st.unwrap())), "{puml}");
 
     let doc = ui.read(|a| a.prop.doc.clone()).unwrap();
     ui.update(|_, w, cx| doc.update(cx, |s, cx| s.focus(w, cx)));

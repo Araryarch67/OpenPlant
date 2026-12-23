@@ -80,6 +80,11 @@ impl OpenPlant {
         if tool != "Select" && !is_edge_tool(&tool) {
             let (w, h) = toolbox::default_size(toolbox::shape_kind(&tool));
             self.wb.add_shape(&tool, wx - w / 2.0, wy - h / 2.0, None);
+            // One element per pick, so the next click doesn't stack another;
+            // Shift keeps the tool for placing several.
+            if !ev.modifiers.shift {
+                self.wb.active_tool = "Select".into();
+            }
             return;
         }
         if is_edge_tool(&tool) {
@@ -100,6 +105,9 @@ impl OpenPlant {
                     };
                     let msg = format!("{tool}: {} → {}.", name(&from), name(&id));
                     self.pending_from = None;
+                    if !ev.modifiers.shift {
+                        self.wb.active_tool = "Select".into();
+                    }
                     self.toast(ToastKind::Success, msg, window, cx);
                 }
                 (None, _) => self.pending_from = None,
@@ -120,6 +128,7 @@ impl OpenPlant {
                     wy,
                     shape: None,
                     sub: Some(0),
+                    connect_from: None,
                 });
             }
             return;
@@ -334,13 +343,16 @@ impl OpenPlant {
         let mut hover = None;
         if inside && self.wb.active_tool == "Select" {
             // Keep the hovered shape while the pointer is on its connect arrows.
-            if let Some(prev) = self.hover.as_ref().and_then(|h| doc.shape(h))
-                && connect_arrow_at(prev, &xf, mx, my)
-            {
-                hover = Some(prev.id.clone());
-                cursor = CursorStyle::PointingHand;
-            } else {
-                hover = shape_at(doc, wx, wy);
+            let prev = self.hover.as_ref().and_then(|h| doc.shape(h));
+            hover = shape_at(doc, wx, wy);
+            let on_shape = hover.is_some();
+            if let Some(prev) = prev {
+                if connect_arrow_at(prev, &xf, mx, my) {
+                    hover = Some(prev.id.clone());
+                    cursor = CursorStyle::PointingHand;
+                } else if !on_shape && near_arrows(prev, &xf, mx, my) {
+                    hover = Some(prev.id.clone());
+                }
             }
             if let Some(s) = self.wb.selected_shapes.first().and_then(|id| doc.shape(id))
                 && self.wb.selected_shapes.len() == 1
@@ -352,7 +364,7 @@ impl OpenPlant {
                     Handle::NE | Handle::SW => CursorStyle::ResizeUpRightDownLeft,
                     Handle::NW | Handle::SE => CursorStyle::ResizeUpLeftDownRight,
                 };
-            } else if hover.is_some() && cursor == CursorStyle::Arrow {
+            } else if on_shape && cursor == CursorStyle::Arrow {
                 cursor = CursorStyle::OpenHand;
             }
         }
@@ -427,7 +439,7 @@ impl OpenPlant {
                 self.wb.add_relation(&from, &t, tool);
             }
             // Arrow dropped on blank canvas (or just clicked): like draw.io,
-            // a new shape of the same kind, already connected.
+            // pick a new shape, which comes already connected.
             Drag::Connect {
                 from,
                 cx: ex,
@@ -448,10 +460,15 @@ impl OpenPlant {
                     } else {
                         (scx, scy + (s.h + 100.0) * (wy - scy).signum())
                     };
-                    let tool = s.tool.clone().unwrap_or_else(|| "Class".into());
-                    let edge = self.wb.default_edge(&from, &from);
-                    let id = self.wb.add_connected(&from, &tool, nx, ny, edge);
-                    self.begin_edit(EditTarget::Shape(id), window, cx);
+                    self.ctx_menu = Some(CtxMenu {
+                        x: ex,
+                        y: ey,
+                        wx: nx,
+                        wy: ny,
+                        shape: None,
+                        sub: None,
+                        connect_from: Some(from),
+                    });
                 }
             }
             Drag::Pan {
@@ -475,6 +492,7 @@ impl OpenPlant {
                     wy,
                     shape,
                     sub: None,
+                    connect_from: None,
                 });
             }
             Drag::Splitter { .. } => {
@@ -520,7 +538,7 @@ impl OpenPlant {
             self.pending_from = None;
             self.toast(
                 ToastKind::Info,
-                format!("{tool}: klik shape sumber, lalu klik shape tujuan."),
+                format!("{tool}: click the source shape, then the target."),
                 window,
                 cx,
             );

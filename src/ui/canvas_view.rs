@@ -147,10 +147,15 @@ impl OpenPlant {
                     cy,
                     target,
                 } => Some((from.clone(), *cx, *cy, target.clone())),
-                _ => self.pending_from.clone().map(|f| {
-                    let t = self.hover.clone().filter(|h| *h != f);
-                    (f, self.mouse.0, self.mouse.1, t)
-                }),
+                _ => match &self.ctx_menu {
+                    Some(m) if m.connect_from.is_some() => {
+                        m.connect_from.clone().map(|f| (f, m.x, m.y, None))
+                    }
+                    _ => self.pending_from.clone().map(|f| {
+                        let t = self.hover.clone().filter(|h| *h != f);
+                        (f, self.mouse.0, self.mouse.1, t)
+                    }),
+                },
             },
             show_arrows: idle && self.wb.active_tool == "Select" && self.editing.is_none(),
             grid: self.wb.show_grid,
@@ -206,15 +211,18 @@ impl OpenPlant {
         .size_full();
 
         let tool = self.wb.active_tool.clone();
-        let hint = (tool != "Select").then(|| {
-            let text = if crate::model::toolbox::is_edge_tool(&tool) {
+        let over_arrow = idle && self.cursor == CursorStyle::PointingHand;
+        let hint = (tool != "Select" || over_arrow).then(|| {
+            let text = if over_arrow {
+                "Click to add a connected element, or drag to an existing one.".to_string()
+            } else if crate::model::toolbox::is_edge_tool(&tool) {
                 if self.pending_from.is_some() {
-                    format!("{tool}: klik shape tujuan (Esc batal)")
+                    format!("{tool}: now click the element to connect to")
                 } else {
-                    format!("{tool}: klik shape sumber (Esc batal)")
+                    format!("{tool}: click the element to start from")
                 }
             } else {
-                format!("{tool}: klik canvas untuk menaruh (Esc selesai)")
+                format!("{tool}: click where you want it")
             };
             div()
                 .absolute()
@@ -241,7 +249,7 @@ impl OpenPlant {
                         .shadow_lg()
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .child(text)
-                        .child(
+                        .children((!over_arrow).then(|| {
                             div()
                                 .id("tool-hint-x")
                                 .test_support()
@@ -255,8 +263,8 @@ impl OpenPlant {
                                     this.wb.active_tool = "Select".into();
                                     this.focus_canvas(w, cx);
                                     cx.notify();
-                                })),
-                        ),
+                                }))
+                        })),
                 )
         });
         let editor = self.editing.as_ref().and_then(|ed| {

@@ -4,6 +4,44 @@ use super::*;
 use crate::model::*;
 use crate::plantuml::ParsedDiagram;
 
+/// Whether the canvas can hold the whole diagram as shapes.
+pub fn fits_canvas(parsed: &ParsedDiagram, plantuml_type: Option<&str>) -> bool {
+    plantuml_type.is_none_or(|t| matches!(t, "CLASS" | "DESCRIPTION"))
+        && !parsed.shapes.is_empty()
+        && parsed.skipped.is_empty()
+}
+
+/// Elements still there after a text edit keep their id, and with it their
+/// documentation and attributes.
+fn keep_ids(old: &[Shape], new: &mut ParsedDiagram) {
+    let same = |a: &Shape, b: &Shape| a.label == b.label && a.kind() == b.kind();
+    let mut map: HashMap<String, String> = HashMap::new();
+    let mut taken: HashSet<&str> = HashSet::new();
+    for s in &new.shapes {
+        if let Some(o) = old
+            .iter()
+            .find(|o| same(o, s) && !taken.contains(o.id.as_str()))
+        {
+            taken.insert(&o.id);
+            map.insert(s.id.clone(), o.id.clone());
+        }
+    }
+    let swap = |id: &mut String| {
+        if let Some(o) = map.get(id) {
+            *id = o.clone();
+        }
+    };
+    for s in &mut new.shapes {
+        swap(&mut s.id);
+        s.parent_id.as_mut().map(swap);
+        s.note_of.as_mut().map(swap);
+    }
+    for r in &mut new.relations {
+        swap(&mut r.from);
+        swap(&mut r.to);
+    }
+}
+
 impl Workbench {
     pub fn activate_diagram(&mut self, id: &str) {
         if self.project.diagrams.contains_key(id) {
@@ -78,9 +116,10 @@ impl Workbench {
         self.touch();
     }
 
-    pub fn replace_from_plantuml(&mut self, parsed: ParsedDiagram) {
+    pub fn replace_from_plantuml(&mut self, mut parsed: ParsedDiagram) {
         self.checkpoint();
         let doc = self.project.active_mut();
+        keep_ids(&doc.shapes, &mut parsed);
         doc.shapes = parsed.shapes;
         doc.relations = parsed.relations;
         doc.preamble = Some(parsed.preamble);
@@ -131,8 +170,7 @@ impl Workbench {
     /// it was parsed.
     pub fn load_plantuml(&mut self, text: &str, plantuml_type: Option<&str>) -> bool {
         let parsed = crate::plantuml::parse_plantuml(text);
-        let canvas_type = plantuml_type.is_none_or(|t| matches!(t, "CLASS" | "DESCRIPTION"));
-        if !canvas_type || parsed.shapes.is_empty() || !parsed.skipped.is_empty() {
+        if !fits_canvas(&parsed, plantuml_type) {
             // SEQUENCE -> "Sequence", like the kinds in the diagram picker.
             let kind = plantuml_type.filter(|t| *t != "DESCRIPTION").map(|t| {
                 let t = t.to_lowercase();
