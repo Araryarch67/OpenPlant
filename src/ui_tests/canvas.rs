@@ -322,8 +322,11 @@ fn hover_arrow_click_adds_connected_shape(cx: &mut TestAppContext) {
     }
     assert!(ui.exists("tool-hint"), "says what the arrow does");
     ui.click_at(point(px(ax), px(ay)), MouseButton::Left, Default::default());
+    assert_eq!(ui.doc(|d| d.shapes.len()), 2, "asks what to add first");
+    ui.click(id("connect-Database"));
+    assert!(!ui.exists("connect-menu"));
     let new = ui.doc(|d| d.shapes.last().cloned()).unwrap();
-    assert_eq!(new.kind(), s.kind(), "same kind as the source");
+    assert_eq!(new.kind(), crate::model::ShapeKind::Database);
     assert!(new.y > s.y + s.h, "placed below the source");
     let r = ui.doc(|d| d.relations.last().cloned()).unwrap();
     assert_eq!((r.from.as_str(), r.to.as_str()), ("c1", new.id.as_str()));
@@ -333,6 +336,24 @@ fn hover_arrow_click_adds_connected_shape(cx: &mut TestAppContext) {
         (2, 1),
         "one undo step"
     );
+}
+
+#[gpui_kit::test]
+fn arrow_dropped_on_blank_offers_every_element(cx: &mut TestAppContext) {
+    let mut ui = Ui::open(cx);
+    let c1 = ui.center_of("c1");
+    ui.mv(c1, None, Default::default());
+    let s = ui.shape("c1");
+    let xf = ui.read(|a| a.xf());
+    let (ax, ay, _, _) = connect_arrows(&s, &xf)[2];
+    let drop = ui.at(s.x + 80.0, s.y + 420.0);
+    ui.drag(point(px(ax), px(ay)), drop);
+    assert!(ui.exists("connect-menu"));
+    ui.click(id("connect-Usecase"));
+    let new = ui.doc(|d| d.shapes.last().cloned()).unwrap();
+    assert_eq!(new.kind(), crate::model::ShapeKind::Usecase);
+    let (cx_, cy) = new.center();
+    assert!((cx_ - s.x - 80.0).abs() < 2.0 && (cy - s.y - 420.0).abs() < 2.0, "where it was dropped");
 }
 
 #[gpui_kit::test]

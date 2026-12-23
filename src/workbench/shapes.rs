@@ -69,10 +69,10 @@ impl Workbench {
         tool: &str,
         cx: f32,
         cy: f32,
-        edge: &str,
     ) -> String {
         let (w, h) = toolbox::default_size(toolbox::shape_kind(tool));
         let id = self.add_shape(tool, cx - w / 2.0, cy - h / 2.0, None);
+        let edge = self.default_edge(from, &id);
         self.add_relation(from, &id, edge);
         // add_relation's snapshot already holds the new shape: drop it so
         // undo removes shape and relation together.

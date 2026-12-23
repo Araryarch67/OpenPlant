@@ -89,6 +89,9 @@ pub struct CtxMenu {
     pub wy: f32,
     pub shape: Option<String>,
     pub sub: Option<u8>,
+    /// A connect arrow was dropped on blank canvas: the menu asks which
+    /// element to create and connect from this shape.
+    pub connect_from: Option<String>,
 }
 
 pub struct PaletteState {

@@ -147,10 +147,15 @@ impl OpenPlant {
                     cy,
                     target,
                 } => Some((from.clone(), *cx, *cy, target.clone())),
-                _ => self.pending_from.clone().map(|f| {
-                    let t = self.hover.clone().filter(|h| *h != f);
-                    (f, self.mouse.0, self.mouse.1, t)
-                }),
+                _ => match &self.ctx_menu {
+                    Some(m) if m.connect_from.is_some() => {
+                        m.connect_from.clone().map(|f| (f, m.x, m.y, None))
+                    }
+                    _ => self.pending_from.clone().map(|f| {
+                        let t = self.hover.clone().filter(|h| *h != f);
+                        (f, self.mouse.0, self.mouse.1, t)
+                    }),
+                },
             },
             show_arrows: idle && self.wb.active_tool == "Select" && self.editing.is_none(),
             grid: self.wb.show_grid,
@@ -209,7 +214,7 @@ impl OpenPlant {
         let over_arrow = idle && self.cursor == CursorStyle::PointingHand;
         let hint = (tool != "Select" || over_arrow).then(|| {
             let text = if over_arrow {
-                "Click: add a connected shape. Drag: connect to another shape.".to_string()
+                "Click to add a connected element, or drag to an existing one.".to_string()
             } else if crate::model::toolbox::is_edge_tool(&tool) {
                 if self.pending_from.is_some() {
                     format!("{tool}: click the target shape (Esc cancels)")

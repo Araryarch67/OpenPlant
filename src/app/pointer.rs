@@ -120,6 +120,7 @@ impl OpenPlant {
                     wy,
                     shape: None,
                     sub: Some(0),
+                    connect_from: None,
                 });
             }
             return;
@@ -430,7 +431,7 @@ impl OpenPlant {
                 self.wb.add_relation(&from, &t, tool);
             }
             // Arrow dropped on blank canvas (or just clicked): like draw.io,
-            // a new shape of the same kind, already connected.
+            // pick a new shape, which comes already connected.
             Drag::Connect {
                 from,
                 cx: ex,
@@ -451,10 +452,15 @@ impl OpenPlant {
                     } else {
                         (scx, scy + (s.h + 100.0) * (wy - scy).signum())
                     };
-                    let tool = s.tool.clone().unwrap_or_else(|| "Class".into());
-                    let edge = self.wb.default_edge(&from, &from);
-                    let id = self.wb.add_connected(&from, &tool, nx, ny, edge);
-                    self.begin_edit(EditTarget::Shape(id), window, cx);
+                    self.ctx_menu = Some(CtxMenu {
+                        x: ex,
+                        y: ey,
+                        wx: nx,
+                        wy: ny,
+                        shape: None,
+                        sub: None,
+                        connect_from: Some(from),
+                    });
                 }
             }
             Drag::Pan {
@@ -478,6 +484,7 @@ impl OpenPlant {
                     wy,
                     shape,
                     sub: None,
+                    connect_from: None,
                 });
             }
             Drag::Splitter { .. } => {
