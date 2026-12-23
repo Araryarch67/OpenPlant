@@ -15,6 +15,9 @@ impl OpenPlant {
                 .find(|r| &r.id == id)
                 .map(|r| r.label.clone().unwrap_or_default()),
             EditTarget::NewMember(..) => Some(String::new()),
+            EditTarget::Sequence(line, key) => {
+                self.seq().and_then(|s| Some(s.label(s.item(*line, key)?)))
+            }
         };
         let Some(text) = text else { return };
         let hint = match &target {
@@ -52,12 +55,18 @@ impl OpenPlant {
             return;
         };
         let value = ed.input.read(cx).value().to_string().replace("\\n", "\n");
-        if value.trim().is_empty() && !matches!(ed.target, EditTarget::Relation(_)) {
+        if value.trim().is_empty() && !matches!(ed.target, EditTarget::Relation(_) | EditTarget::Sequence(..)) {
+            window.focus(&self.canvas_focus, cx);
+            return cx.notify();
+        }
+        if let EditTarget::Sequence(line, key) = &ed.target {
+            self.seq_set_label((*line, key), &value, window, cx);
             window.focus(&self.canvas_focus, cx);
             return cx.notify();
         }
         self.wb.checkpoint();
         match &ed.target {
+            EditTarget::Sequence(..) => {}
             EditTarget::Shape(id) => self.wb.rename_node(id, &value),
             EditTarget::Relation(id) => self.wb.set_relation_label(id, &value),
             EditTarget::NewMember(id, method) => {

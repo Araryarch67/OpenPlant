@@ -7,6 +7,7 @@
 use super::*;
 use crate::model::DrawnLink;
 use crate::plantuml::generate_keyed;
+use crate::plantuml::sequence::Sequence;
 use crate::services::renderer::{self, Placed, svg_to_png};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -16,6 +17,8 @@ pub struct Rendered {
     pub diagram: String,
     /// Whole SVG and its size (text diagrams).
     pub full: Option<(String, (f32, f32))>,
+    /// What is where, when it is a sequence diagram.
+    pub seq: Option<Sequence>,
     /// Shape id, PlantUML box, standalone SVG (canvas diagrams).
     pub parts: Vec<(String, Placed, String)>,
     /// Relation id, PlantUML's line (canvas diagrams).
@@ -114,7 +117,7 @@ impl OpenPlant {
         let relations = self.wb.doc().relations.clone();
         let same = self.live.as_ref().is_some_and(|l| l.diagram == diagram);
         // A diagram switch shows at once; edits wait for a typing pause.
-        let delay = if same { 300 } else { 0 };
+        let delay = if same && !std::mem::take(&mut self.live_now) { 300 } else { 0 };
         let scale = self
             .live
             .as_ref()
@@ -131,6 +134,7 @@ impl OpenPlant {
                     let mut r = Rendered {
                         diagram,
                         full: None,
+                        seq: None,
                         parts: vec![],
                         links: vec![],
                         scale,
@@ -140,6 +144,7 @@ impl OpenPlant {
                         let tree = resvg::usvg::Tree::from_str(&svg, &Default::default())
                             .map_err(|e| e.to_string())?;
                         let size = (tree.size().width(), tree.size().height());
+                        r.seq = Sequence::read(&text, &svg);
                         r.full = Some((svg, size));
                     } else {
                         let by_key: HashMap<&String, &String> =

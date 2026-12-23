@@ -17,6 +17,17 @@ impl OpenPlant {
             return self.commit_edit(window, cx);
         }
         self.close_popups();
+        // A text diagram has no shapes: these act on its picture or nothing.
+        if self.showing_render() {
+            match id {
+                "edit.delete" | "edit.delete-all" => return self.seq_delete(window, cx),
+                "edit.label" => return self.seq_edit(window, cx),
+                "edit.cancel" => (self.seq_sel, self.seq_drag) = (None, None),
+                "edit.paste" | "diagram.add-class" | "diagram.add-interface"
+                | "diagram.add-package" => return,
+                _ => {}
+            }
+        }
         let wb = &mut self.wb;
         match id {
             "file.new" => {

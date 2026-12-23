@@ -34,6 +34,8 @@ pub(crate) const TRI: &[(f32, f32)] = &[(12.5, 2.5), (8.3, 3.1), (8.9, 7.1)];
 
 pub(crate) const DIAMOND: &[(f32, f32)] = &[(5.5, 8.2), (8.8, 5.0), (12.0, 8.2), (8.8, 11.4)];
 
+const MSG_HEAD: &[(f32, f32)] = &[(10.0, 4.0), (14.0, 7.0), (10.0, 10.0)];
+
 pub fn tool_glyph(tool: &str, edge: bool) -> (&'static [Op], u32) {
     let ops: &'static [Op] = match tool {
         "Class" => &[
@@ -127,6 +129,24 @@ pub fn tool_glyph(tool: &str, edge: bool) -> (&'static [Op], u32) {
         "Directed Association" => &[Line(1.5, 11.5, 12.0, 3.5), Path(ARROW_HEAD)],
         "Aggregation" => &[Line(1.5, 11.5, 6.0, 7.6), Poly(DIAMOND, Fill::Hollow)],
         "Composition" => &[Line(1.5, 11.5, 6.0, 7.6), Poly(DIAMOND, Fill::Solid)],
+        "Boundary" => &[
+            Line(2.0, 3.0, 2.0, 11.0),
+            Line(2.0, 7.0, 5.5, 7.0),
+            Circle(9.7, 7.0, 4.2),
+        ],
+        "Control" => &[
+            Circle(8.0, 8.0, 4.4),
+            Path(&[(9.8, 1.4), (7.6, 3.6), (9.8, 5.4)]),
+        ],
+        "Entity" => &[Circle(8.0, 6.0, 4.4), Line(3.6, 12.0, 12.4, 12.0)],
+        "Collections" => &[Rect(4.5, 1.5, 10.0, 8.0), Rect(1.5, 4.5, 10.0, 8.0)],
+        "Message" => &[Line(1.5, 7.0, 13.5, 7.0), Poly(MSG_HEAD, Fill::Solid)],
+        "Reply" => &[Dashed(1.5, 7.0, 13.5, 7.0), Poly(MSG_HEAD, Fill::Solid)],
+        "Async Message" => &[Line(1.5, 7.0, 13.5, 7.0), Path(MSG_HEAD)],
+        "Alternative" | "Optional" | "Loop" | "Parallel" => &[
+            Rect(1.5, 1.5, 13.0, 11.0),
+            Path(&[(1.5, 5.5), (6.0, 5.5), (7.5, 4.0), (7.5, 1.5)]),
+        ],
         "Dependency" => &[Dashed(1.5, 11.5, 12.0, 3.5), Path(ARROW_HEAD)],
         "Generalization" => &[Line(1.5, 11.5, 8.6, 6.0), Poly(TRI, Fill::Hollow)],
         "Realization" => &[Dashed(1.5, 11.5, 9.0, 5.5), Poly(TRI, Fill::Hollow)],

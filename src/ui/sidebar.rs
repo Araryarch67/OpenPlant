@@ -1,7 +1,7 @@
 //! Working diagrams, toolbox and panel resizers.
 
 use crate::app::*;
-use crate::model::toolbox::{DIAGRAM_KINDS, TOOL_GROUPS, ToolKind};
+use crate::model::toolbox::{DIAGRAM_KINDS, SEQUENCE_GROUPS, TOOL_GROUPS, ToolKind};
 use crate::theme::*;
 use crate::ui::icons::*;
 use crate::ui::*;
@@ -195,8 +195,32 @@ impl OpenPlant {
                 )
                 .on_click(pick("Select")),
             );
+        let doc = self.wb.doc();
+        let sets = match (&doc.source, doc.kind.as_str()) {
+            (None, _) => TOOL_GROUPS,
+            (Some(_), "Sequence") => SEQUENCE_GROUPS,
+            // Kept as text: nothing here could be placed on it.
+            (Some(_), _) => {
+                return groups.child(
+                    div()
+                        .id("toolbox-text")
+                        .test_support()
+                        .px_3()
+                        .py_2()
+                        .flex()
+                        .flex_col()
+                        .items_start()
+                        .gap_2()
+                        .text_color(c(MUTED))
+                        .child("This diagram is edited as PlantUML text.")
+                        .child(button_sm("toolbox-puml", "Open the text").on_click(
+                            cx.listener(|this, _, w, cx| this.open_tab("puml", w, cx)),
+                        )),
+                );
+            }
+        };
         let mut shown = vec![];
-        for (i, g) in TOOL_GROUPS.iter().enumerate() {
+        for (i, g) in sets.iter().enumerate() {
             let open = self.wb.open_groups.get(i).copied().unwrap_or(false);
             if query.is_empty() {
                 groups = groups.child(
@@ -241,7 +265,9 @@ impl OpenPlant {
                         label,
                     )
                     .tooltip(move |w, cx| {
-                        Tooltip::new(if edge {
+                        Tooltip::new(if edge && std::ptr::eq(sets, SEQUENCE_GROUPS) {
+                            "Click, then click the sender and the receiver"
+                        } else if edge {
                             "Click, then click 2 shapes, or drag onto the canvas"
                         } else {
                             "Click, then click the canvas, or drag onto it"

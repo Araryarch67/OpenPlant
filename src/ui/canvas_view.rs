@@ -5,124 +5,12 @@ use crate::canvas::*;
 use crate::commands::*;
 use crate::model::*;
 use crate::theme::*;
-use gpui_kit::component::input::Input;
+use gpui_kit::component::input::{Input, InputState};
 use crate::ui::{button, button_sm};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 impl OpenPlant {
-    /// Text diagrams (sequence, activity, ...) have no canvas: they are
-    /// their PlantUML render, with zoom and pan.
-    pub(crate) fn showing_render(&self) -> bool {
-        self.wb.doc().source.is_some()
-    }
-
-    /// The whole PlantUML render of a text diagram, rasterised for the
-    /// current zoom (`app/raster.rs`), so it stays sharp.
-    fn render_view(&self, cx: &mut Context<Self>) -> AnyElement {
-        let id = &self.wb.project.active_diagram_id;
-        let full = self.live.as_ref().filter(|l| &l.diagram == id).and_then(|l| {
-            Some((l.images.get("")?.clone(), l.full.as_ref()?.1))
-        });
-        let message = |t: &'static str| {
-            div()
-                .size_full()
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_color(c(MUTED))
-                .child(t)
-        };
-        let body = match (full, &self.live_err) {
-            (Some((image, (sw, sh))), _) => {
-                let cell = self.render_bounds.clone();
-                let (z, (panx, pany)) = (self.render_zoom, self.render_pan);
-                canvas(
-                    move |b, _, _| {
-                        cell.set((
-                            f32::from(b.origin.x),
-                            f32::from(b.origin.y),
-                            f32::from(b.size.width),
-                            f32::from(b.size.height),
-                        ))
-                    },
-                    move |b, _, window, _| {
-                        let (bw, bh) = (f32::from(b.size.width), f32::from(b.size.height));
-                        let k = (bw / sw).min(bh / sh) * z;
-                        // Fitted and centred at zoom 1, then panned.
-                        let (w, h) = (sw * k, sh * k);
-                        let x = f32::from(b.origin.x) + (bw - sw * k / z) / 2.0 + panx;
-                        let y = f32::from(b.origin.y) + (bh - sh * k / z) / 2.0 + pany;
-                        let ib = Bounds::new(point(px(x), px(y)), size(px(w), px(h)));
-                        let _ = window.paint_image(b, ib, Corners::default(), image.clone(), 0, false);
-                    },
-                )
-                .absolute()
-                .top(px(48.))
-                .left(px(24.))
-                .right(px(24.))
-                .bottom(px(24.))
-                .into_any_element()
-            }
-            (None, Some(e)) if renderer_missing(e) => div()
-                .size_full()
-                .flex()
-                .flex_col()
-                .items_center()
-                .justify_center()
-                .gap_3()
-                .text_color(c(MUTED))
-                .child("Diagrams are rendered by PlantUML (Java + plantuml.jar).")
-                .child(button("render-setup", "Set up PlantUML").on_click(cx.listener(
-                    |this, _, w, cx| {
-                        this.setup_open = true;
-                        this.setup_check(w, cx);
-                        cx.notify();
-                    },
-                )))
-                .into_any_element(),
-            (None, Some(_)) => message("").into_any_element(),
-            (None, None) => message("Rendering with PlantUML…").into_any_element(),
-        };
-        div()
-            .id("render-view")
-            .test_support()
-            .relative()
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .overflow_hidden()
-            .bg(c(0xffffff))
-            .on_scroll_wheel(cx.listener(|this, ev, _, cx| this.render_wheel(ev, cx)))
-            .child(body)
-            .children(self.render_error())
-            .into_any_element()
-    }
-
-    /// PlantUML's error, over the last good render (both views).
-    fn render_error(&self) -> Option<impl IntoElement> {
-        let e = self.live_err.clone().filter(|e| !renderer_missing(e))?;
-        Some(
-            div()
-                .id("render-error")
-                .test_support()
-                .absolute()
-                .left(px(12.))
-                .right(px(12.))
-                .bottom(px(12.))
-                .px_4()
-                .py_2()
-                .rounded(px(6.))
-                .bg(ca(PANEL, 0.95))
-                .border_1()
-                .border_color(c(RED))
-                .text_xs()
-                .text_color(c(RED))
-                .font_family(MONO_FONT)
-                .child(format!("PlantUML: {e}")),
-        )
-    }
-
     pub(crate) fn canvas_view(&self, cx: &mut Context<Self>) -> AnyElement {
         if self.showing_render() {
             return self.render_view(cx);
@@ -164,7 +52,7 @@ impl OpenPlant {
             editing: self.editing.as_ref().map(|e| match &e.target {
                 EditTarget::Shape(id) | EditTarget::Relation(id) => id.clone(),
                 // The class stays drawn while a member is typed below it.
-                EditTarget::NewMember(..) => String::new(),
+                EditTarget::NewMember(..) | EditTarget::Sequence(..) => String::new(),
             }),
         };
         let (pan, k) = (self.wb.pan, self.wb.zoom);
@@ -226,48 +114,7 @@ impl OpenPlant {
             } else {
                 format!("{tool}: click where you want it")
             };
-            div()
-                .absolute()
-                .top(px(12.))
-                .left_0()
-                .right_0()
-                .flex()
-                .justify_center()
-                .child(
-                    div()
-                        .id("tool-hint")
-                        .test_support()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .rounded_full()
-                        .border_1()
-                        .border_color(c(CHIP))
-                        .bg(ca(PANEL, 0.9))
-                        .px_4()
-                        .py(px(6.))
-                        .text_xs()
-                        .text_color(c(PAPER))
-                        .shadow_lg()
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .child(text)
-                        .children((!over_arrow).then(|| {
-                            div()
-                                .id("tool-hint-x")
-                                .test_support()
-                                .px_1()
-                                .cursor_pointer()
-                                .font_weight(FontWeight::BOLD)
-                                .text_color(c(YELLOW))
-                                .child("✕")
-                                .on_click(cx.listener(|this, _, w, cx| {
-                                    this.pending_from = None;
-                                    this.wb.active_tool = "Select".into();
-                                    this.focus_canvas(w, cx);
-                                    cx.notify();
-                                }))
-                        })),
-                )
+            self.hint_pill(text, cx)
         });
         let editor = self.editing.as_ref().and_then(|ed| {
             let xf = self.xf();
@@ -297,31 +144,9 @@ impl OpenPlant {
                         160.0,
                     )
                 }
+                EditTarget::Sequence(..) => return None,
             };
-            Some(
-                div()
-                    .id("label-editor")
-                    .test_support()
-                    .absolute()
-                    .left(px(x - cx0))
-                    .top(px(y - cy0))
-                    .w(px(w))
-                    .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, w, cx| {
-                        if ev.keystroke.key == "escape" {
-                            cx.stop_propagation();
-                            this.editing = None;
-                            this.focus_canvas(w, cx);
-                            cx.notify();
-                        }
-                    }))
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .child(
-                        Input::new(&ed.input)
-                            .bg(c(0xffffff))
-                            .text_color(c(0x111111))
-                            .border_color(c(BLUE)),
-                    ),
-            )
+            Some(self.label_editor(&ed.input, (x - cx0, y - cy0), w, cx))
         });
         div()
             .id("diagram-wrap")
@@ -505,6 +330,81 @@ impl OpenPlant {
     }
 }
 
-fn renderer_missing(e: &str) -> bool {
-    e.starts_with("PlantUML is not installed") || e.starts_with("Java not found")
+/// Shared by the canvas and the sequence view.
+impl OpenPlant {
+    pub(crate) fn hint_pill(&self, text: String, cx: &mut Context<Self>) -> Div {
+        div()
+            .absolute()
+            .top(px(12.))
+            .left_0()
+            .right_0()
+            .flex()
+            .justify_center()
+            .child(
+                div()
+                    .id("tool-hint")
+                    .test_support()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .rounded_full()
+                    .border_1()
+                    .border_color(c(CHIP))
+                    .bg(ca(PANEL, 0.9))
+                    .px_4()
+                    .py(px(6.))
+                    .text_xs()
+                    .text_color(c(PAPER))
+                    .shadow_lg()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(text)
+                    .children((self.wb.active_tool != "Select").then(|| {
+                        div()
+                            .id("tool-hint-x")
+                            .test_support()
+                            .px_1()
+                            .cursor_pointer()
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(c(YELLOW))
+                            .child("✕")
+                            .on_click(cx.listener(|this, _, w, cx| {
+                                this.pending_from = None;
+                                this.wb.active_tool = "Select".into();
+                                this.focus_canvas(w, cx);
+                                cx.notify();
+                            }))
+                    })),
+            )
+    }
+
+    pub(crate) fn label_editor(
+        &self,
+        input: &Entity<InputState>,
+        (x, y): (f32, f32),
+        w: f32,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        div()
+            .id("label-editor")
+            .test_support()
+            .absolute()
+            .left(px(x))
+            .top(px(y))
+            .w(px(w))
+            .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, w, cx| {
+                if ev.keystroke.key == "escape" {
+                    cx.stop_propagation();
+                    this.editing = None;
+                    this.focus_canvas(w, cx);
+                    cx.notify();
+                }
+            }))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(
+                Input::new(input)
+                    .bg(c(0xffffff))
+                    .text_color(c(0x111111))
+                    .border_color(c(BLUE)),
+            )
+    }
 }

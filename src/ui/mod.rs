@@ -10,6 +10,7 @@ mod menubar;
 mod navigator;
 mod overlays;
 mod properties;
+mod render_view;
 mod sidebar;
 mod statusbar;
 mod styles;

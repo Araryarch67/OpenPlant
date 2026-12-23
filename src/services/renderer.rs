@@ -191,7 +191,7 @@ static GROUP: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r#"<g class="(?:entity|cluster)"([^>]*)>"#).unwrap());
 static G_TAG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"<g\b[^>]*>|</g>").unwrap());
 static ELEM: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"<(rect|ellipse|path|polygon|text)\b([^>]*)>").unwrap());
+    LazyLock::new(|| Regex::new(r"<(rect|ellipse|path|polygon|text|line)\b([^>]*)>").unwrap());
 static ATTR: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"([\w-]+)="([^"]*)""#).unwrap());
 static TOKEN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[A-Za-z]|-?\d+(?:\.\d+)?").unwrap());
 
@@ -382,51 +382,54 @@ fn groups(svg: &str) -> Vec<(String, Placed, String)> {
             }
             _ => name.rsplit('.').next().unwrap_or(name).to_string(),
         };
-        let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
-        let mut grow = |x: f32, y: f32| {
-            x0 = x0.min(x);
-            y0 = y0.min(y);
-            x1 = x1.max(x);
-            y1 = y1.max(y);
-        };
-        for e in ELEM.captures_iter(group) {
-            let a: HashMap<&str, &str> = ATTR
-                .captures_iter(e.get(2).unwrap().as_str())
-                .map(|c| (c.get(1).unwrap().as_str(), c.get(2).unwrap().as_str()))
-                .collect();
-            let f = |k: &str| a.get(k).and_then(|v| v.parse::<f32>().ok()).unwrap_or(0.0);
-            match &e[1] {
-                "rect" => {
-                    grow(f("x"), f("y"));
-                    grow(f("x") + f("width"), f("y") + f("height"));
-                }
-                "ellipse" => {
-                    grow(f("cx") - f("rx"), f("cy") - f("ry"));
-                    grow(f("cx") + f("rx"), f("cy") + f("ry"));
-                }
-                "text" => {
-                    grow(f("x"), f("y") - 14.0);
-                    grow(f("x") + f("textLength"), f("y") + 4.0);
-                }
-                kind => {
-                    let pts = a.get(if kind == "path" { "d" } else { "points" });
-                    for (x, y) in pts.map(|d| path_points(d)).unwrap_or_default() {
-                        grow(x, y);
-                    }
-                }
-            }
-        }
-        if x1 > x0 && y1 > y0 {
-            let placed = Placed {
-                x: x0,
-                y: y0,
-                w: x1 - x0,
-                h: y1 - y0,
-            };
-            out.push((key, placed, group.to_string()));
+        if let Some([x, y, w, h]) = group_box(group) {
+            out.push((key, Placed { x, y, w, h }, group.to_string()));
         }
     }
     out
+}
+
+/// x, y, w, h around everything drawn in a piece of SVG.
+pub fn group_box(group: &str) -> Option<[f32; 4]> {
+    let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+    let mut grow = |x: f32, y: f32| {
+        x0 = x0.min(x);
+        y0 = y0.min(y);
+        x1 = x1.max(x);
+        y1 = y1.max(y);
+    };
+    for e in ELEM.captures_iter(group) {
+        let a: HashMap<&str, &str> = ATTR
+            .captures_iter(e.get(2).unwrap().as_str())
+            .map(|c| (c.get(1).unwrap().as_str(), c.get(2).unwrap().as_str()))
+            .collect();
+        let f = |k: &str| a.get(k).and_then(|v| v.parse::<f32>().ok()).unwrap_or(0.0);
+        match &e[1] {
+            "rect" => {
+                grow(f("x"), f("y"));
+                grow(f("x") + f("width"), f("y") + f("height"));
+            }
+            "line" => {
+                grow(f("x1"), f("y1"));
+                grow(f("x2"), f("y2"));
+            }
+            "ellipse" => {
+                grow(f("cx") - f("rx"), f("cy") - f("ry"));
+                grow(f("cx") + f("rx"), f("cy") + f("ry"));
+            }
+            "text" => {
+                grow(f("x"), f("y") - 14.0);
+                grow(f("x") + f("textLength"), f("y") + 4.0);
+            }
+            kind => {
+                let pts = a.get(if kind == "path" { "d" } else { "points" });
+                for (x, y) in pts.map(|d| path_points(d)).unwrap_or_default() {
+                    grow(x, y);
+                }
+            }
+        }
+    }
+    (x1 > x0 && y1 > y0).then_some([x0, y0, x1 - x0, y1 - y0])
 }
 
 /// Moves shapes to PlantUML's layout. `keys` maps shape

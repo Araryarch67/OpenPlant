@@ -7,7 +7,8 @@ mod files;
 mod palette;
 mod pointer;
 mod props;
-mod raster;
+pub(crate) mod raster;
+pub(crate) mod sequence;
 mod sync;
 mod view;
 
@@ -79,6 +80,8 @@ pub enum EditTarget {
     Relation(String),
     /// A new attribute (or, when true, method) of a class.
     NewMember(String, bool),
+    /// A line of a sequence diagram (and the participant it names).
+    Sequence(usize, String),
 }
 
 pub struct Editing {
@@ -148,6 +151,11 @@ pub struct OpenPlant {
     pub render_bounds: Rc<Cell<(f32, f32, f32, f32)>>,
     pub render_zoom: f32,
     pub render_pan: (f32, f32),
+    /// Selected in a sequence diagram: diagram id, source line, participant.
+    pub seq_sel: Option<(String, usize, String)>,
+    pub seq_drag: Option<sequence::SeqDrag>,
+    /// The next render is for an edit made on the picture: no typing pause.
+    pub live_now: bool,
     pub drag: Drag,
     pub hover: Option<String>,
     pub pending_from: Option<String>,
@@ -264,6 +272,9 @@ impl OpenPlant {
             render_bounds: Rc::new(Cell::new((0.0, 0.0, 0.0, 0.0))),
             render_zoom: 1.0,
             render_pan: (0.0, 0.0),
+            seq_sel: None,
+            seq_drag: None,
+            live_now: false,
             drag: Drag::None,
             hover: None,
             pending_from: None,

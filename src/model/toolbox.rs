@@ -89,6 +89,69 @@ pub const TOOL_GROUPS: &[ToolGroup] = &[
     },
 ];
 
+/// What the toolbox offers on a sequence diagram.
+pub const SEQUENCE_GROUPS: &[ToolGroup] = &[
+    ToolGroup {
+        name: "Participants",
+        tools: &[
+            n("Participant"),
+            n("Actor"),
+            n("Boundary"),
+            n("Control"),
+            n("Entity"),
+            n("Database"),
+            n("Collections"),
+            n("Queue"),
+        ],
+    },
+    ToolGroup {
+        name: "Messages",
+        tools: &[e("Message"), e("Reply"), e("Async Message")],
+    },
+    ToolGroup {
+        name: "Fragments and notes",
+        tools: &[
+            n("Alternative"),
+            n("Optional"),
+            n("Loop"),
+            n("Parallel"),
+            n("Note"),
+        ],
+    },
+];
+
+/// A sequence tool and the PlantUML it writes.
+#[derive(Clone, Copy, PartialEq)]
+pub enum SeqTool {
+    Participant(&'static str),
+    Message(&'static str),
+    Fragment(&'static str),
+    Note,
+}
+
+pub fn seq_tool(label: &str) -> Option<SeqTool> {
+    use SeqTool::*;
+    Some(match label {
+        "Participant" => Participant("participant"),
+        "Actor" => Participant("actor"),
+        "Boundary" => Participant("boundary"),
+        "Control" => Participant("control"),
+        "Entity" => Participant("entity"),
+        "Database" => Participant("database"),
+        "Collections" => Participant("collections"),
+        "Queue" => Participant("queue"),
+        "Message" => Message("->"),
+        "Reply" => Message("-->"),
+        "Async Message" => Message("->>"),
+        "Alternative" => Fragment("alt"),
+        "Optional" => Fragment("opt"),
+        "Loop" => Fragment("loop"),
+        "Parallel" => Fragment("par"),
+        "Note" => Note,
+        _ => return None,
+    })
+}
+
 /// Diagram kinds the toolbox and PlantUML round-trip actually support.
 pub const DIAGRAM_KINDS: &[&str] = &[
     "Class Diagram",
@@ -103,7 +166,7 @@ pub const DIAGRAM_KINDS: &[&str] = &[
     "Timing Diagram",
 ];
 
-/// Diagram kinds edited as PlantUML text (rendered by plantuml.jar), with
+/// Diagram kinds kept as PlantUML text (rendered by plantuml.jar), with
 /// the starter script a new one gets. Canvas kinds return `None`.
 pub fn text_template(kind: &str) -> Option<&'static str> {
     Some(match kind {

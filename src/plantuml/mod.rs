@@ -5,6 +5,7 @@ mod generate;
 mod layout;
 mod lexicon;
 mod parse;
+pub mod sequence;
 
 pub(crate) use generate::*;
 pub(crate) use layout::*;
