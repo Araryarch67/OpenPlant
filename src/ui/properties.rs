@@ -6,7 +6,6 @@ use crate::plantuml::describe_shape;
 use crate::theme::*;
 use crate::ui::icons::*;
 use crate::ui::*;
-use crate::workbench::*;
 use gpui_kit::component::input::Textarea;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::*;

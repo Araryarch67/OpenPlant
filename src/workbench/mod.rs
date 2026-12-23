@@ -7,6 +7,7 @@ mod selection;
 mod shapes;
 
 use crate::model::*;
+pub use diagrams::fits_canvas;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -37,12 +38,6 @@ pub enum AlignMode {
     SameH,
 }
 
-#[derive(Clone, PartialEq)]
-pub enum AttrValue {
-    Text(String),
-    Bool(bool),
-}
-
 pub(crate) const HISTORY_LIMIT: usize = 200;
 
 pub struct Workbench {
@@ -63,8 +58,8 @@ pub struct Workbench {
     pub sidebar_w: f32,
     pub navigator_w: f32,
     pub extensions: HashMap<String, bool>,
-    pub node_attrs: HashMap<String, HashMap<String, AttrValue>>,
-    pub node_docs: HashMap<String, String>,
+    pub node_attrs: BTreeMap<String, BTreeMap<String, AttrValue>>,
+    pub node_docs: BTreeMap<String, String>,
     pub toasts: Vec<Toast>,
     pub file_path: Option<std::path::PathBuf>,
     clipboard: Vec<Shape>,
@@ -101,8 +96,8 @@ impl Workbench {
             sidebar_w: 264.0,
             navigator_w: 300.0,
             extensions: HashMap::new(),
-            node_attrs: HashMap::new(),
-            node_docs: HashMap::new(),
+            node_attrs: BTreeMap::new(),
+            node_docs: BTreeMap::new(),
             toasts: vec![],
             file_path: None,
             clipboard: vec![],
@@ -189,14 +184,46 @@ impl Workbench {
         self.toasts.retain(|t| t.id != id);
     }
 
+    /// The project with its documentation and attributes, as saved to disk.
+    pub fn to_save(&self) -> Project {
+        let mut p = self.project.clone();
+        p.modified = false;
+        p.docs = self.node_docs.clone();
+        p.docs.retain(|_, d| !d.is_empty());
+        p.attrs = self.node_attrs.clone();
+        p
+    }
+
+    /// `stereotype` and `isAbstract` are part of the shape (PlantUML draws
+    /// them); the other attributes are model metadata.
     pub fn set_attr(&mut self, id: &str, key: &str, v: AttrValue) {
+        let doc = self.project.active_mut();
+        if let Some(s) = doc.shapes.iter_mut().find(|s| s.id == id) {
+            match (key, &v) {
+                ("stereotype", AttrValue::Text(t)) => {
+                    let t = t.replace(['<', '>', '—'], "");
+                    s.stereo = Some(t.trim().to_string()).filter(|t| !t.is_empty());
+                    return self.touch();
+                }
+                ("isAbstract", AttrValue::Bool(on)) => {
+                    let tool = if *on { "Abstract Class" } else { "Class" };
+                    s.tool = Some(tool.into());
+                    return self.touch();
+                }
+                _ => {}
+            }
+        }
         self.node_attrs
             .entry(id.into())
             .or_default()
             .insert(key.into(), v);
+        self.touch();
     }
 
     pub fn attr_text(&self, id: &str, key: &str) -> Option<String> {
+        if let ("stereotype", Some(s)) = (key, self.doc().shape(id)) {
+            return s.stereo.clone();
+        }
         match self.node_attrs.get(id)?.get(key)? {
             AttrValue::Text(t) => Some(t.clone()),
             AttrValue::Bool(_) => None,
@@ -204,6 +231,9 @@ impl Workbench {
     }
 
     pub fn attr_bool(&self, id: &str, key: &str) -> bool {
+        if let ("isAbstract", Some(s)) = (key, self.doc().shape(id)) {
+            return s.tool.as_deref() == Some("Abstract Class");
+        }
         matches!(
             self.node_attrs.get(id).and_then(|m| m.get(key)),
             Some(AttrValue::Bool(true))
@@ -247,8 +277,10 @@ impl Workbench {
         }
     }
 
-    pub fn load_project(&mut self, p: Project) {
+    pub fn load_project(&mut self, mut p: Project) {
         bump_ids(&p);
+        self.node_docs = std::mem::take(&mut p.docs);
+        self.node_attrs = std::mem::take(&mut p.attrs);
         self.project = p;
         self.undo.clear();
         self.redo.clear();

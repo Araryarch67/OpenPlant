@@ -121,7 +121,7 @@ impl OpenPlant {
                     Err(_) => {
                         this.ai.local_models.clear();
                         this.ai.models_error =
-                            "Ollama tidak terjangkau. Jalankan `ollama serve` dulu.".into();
+                            "Ollama is not reachable. Run `ollama serve` first.".into();
                     }
                 }
                 cx.notify();
@@ -162,9 +162,9 @@ impl OpenPlant {
         self.settings.save();
         if model.is_empty() {
             self.ai.error = if local {
-                "Pilih dulu model Ollama lokal.".into()
+                "Pick a local Ollama model first.".into()
             } else {
-                "Isi nama model.".into()
+                "Enter a model name.".into()
             };
             cx.notify();
             return;

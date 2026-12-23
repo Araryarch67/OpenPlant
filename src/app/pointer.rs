@@ -334,13 +334,16 @@ impl OpenPlant {
         let mut hover = None;
         if inside && self.wb.active_tool == "Select" {
             // Keep the hovered shape while the pointer is on its connect arrows.
-            if let Some(prev) = self.hover.as_ref().and_then(|h| doc.shape(h))
-                && connect_arrow_at(prev, &xf, mx, my)
-            {
-                hover = Some(prev.id.clone());
-                cursor = CursorStyle::PointingHand;
-            } else {
-                hover = shape_at(doc, wx, wy);
+            let prev = self.hover.as_ref().and_then(|h| doc.shape(h));
+            hover = shape_at(doc, wx, wy);
+            let on_shape = hover.is_some();
+            if let Some(prev) = prev {
+                if connect_arrow_at(prev, &xf, mx, my) {
+                    hover = Some(prev.id.clone());
+                    cursor = CursorStyle::PointingHand;
+                } else if !on_shape && near_arrows(prev, &xf, mx, my) {
+                    hover = Some(prev.id.clone());
+                }
             }
             if let Some(s) = self.wb.selected_shapes.first().and_then(|id| doc.shape(id))
                 && self.wb.selected_shapes.len() == 1
@@ -352,7 +355,7 @@ impl OpenPlant {
                     Handle::NE | Handle::SW => CursorStyle::ResizeUpRightDownLeft,
                     Handle::NW | Handle::SE => CursorStyle::ResizeUpLeftDownRight,
                 };
-            } else if hover.is_some() && cursor == CursorStyle::Arrow {
+            } else if on_shape && cursor == CursorStyle::Arrow {
                 cursor = CursorStyle::OpenHand;
             }
         }
@@ -520,7 +523,7 @@ impl OpenPlant {
             self.pending_from = None;
             self.toast(
                 ToastKind::Info,
-                format!("{tool}: klik shape sumber, lalu klik shape tujuan."),
+                format!("{tool}: click the source shape, then the target."),
                 window,
                 cx,
             );

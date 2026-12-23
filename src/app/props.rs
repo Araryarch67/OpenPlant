@@ -2,7 +2,6 @@
 
 use super::*;
 use crate::model::*;
-use crate::workbench::*;
 use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
 use gpui_kit::*;
 
@@ -114,6 +113,7 @@ impl OpenPlant {
                     this.wb
                         .node_docs
                         .insert(nid_.clone(), inp.read(cx).value().to_string());
+                    this.wb.project.modified = true;
                 }
             }),
         );

@@ -88,6 +88,19 @@ pub struct Project {
     pub root: ModelNode,
     pub diagrams: BTreeMap<String, DiagramDoc>,
     pub active_diagram_id: String,
+    /// Documentation and StarUML-style attributes by node id. Only filled in
+    /// saved files: `Workbench` holds the live ones, outside undo history.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub docs: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub attrs: BTreeMap<String, BTreeMap<String, AttrValue>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum AttrValue {
+    Text(String),
+    Bool(bool),
 }
 
 impl Project {
@@ -126,6 +139,8 @@ pub fn default_project() -> Project {
         note_of: None,
         style: None,
         members: vec![],
+        alias: None,
+        stereo: None,
     };
     let mut diagrams = BTreeMap::new();
     diagrams.insert(
@@ -175,5 +190,7 @@ pub fn default_project() -> Project {
         },
         diagrams,
         active_diagram_id: "diag1".into(),
+        docs: BTreeMap::new(),
+        attrs: BTreeMap::new(),
     }
 }

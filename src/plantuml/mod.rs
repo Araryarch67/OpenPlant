@@ -43,8 +43,9 @@ For class / use case / component / deployment diagrams, stay inside this subset 
 - Groups: package "Name" as Alias { ... } (also rectangle, component, database, node, folder, frame, cloud). Close with } on its own line.
 - Relations, one per line, using aliases: A --> B, A -- B, A --|> B (generalization), A ..|> B (realization), A ..> B (dependency), A o-- B (aggregation), A *-- B (composition), A .. B (note link).
   Optional label after a colon: A --> B : places. Optional multiplicities in quotes next to the arrow: A "1" --> "0..*" B.
-- Notes: note right of Alias (or left/top/bottom), body lines, then end note.
+- Notes: note right of Alias (or left/top/bottom), body lines, then end note; or on one line: note right of Alias : text.
+- One <<stereotype>> and a hex color may follow a declaration: class "Order" as Order <<entity>> #fee2e2 (full form #fill;line:hex;text:hex;line.dashed).
 - Optional: title, left to right direction, skinparam lines.
 - When classes/interfaces/enums appear together with actors, usecases, components or other non-class elements, add the line: allowmixing
 - Lines starting with ' pos are OpenPlant layout comments: keep them when editing so shapes stay where the user put them.
-- On the canvas subset, avoid !include and inline colors."#;
+- On the canvas subset, avoid !include, named colors, extends/implements (use --|> and ..|>), generics and dotted names in unquoted identifiers, and arrows with directions or styles (-down->, -[#red]->)."#;

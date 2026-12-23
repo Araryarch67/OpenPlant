@@ -1,7 +1,7 @@
 //! PlantUML text generation (positions round-trip as `' pos` comments).
 
 use super::*;
-use crate::model::{DiagramDoc, RelationKind, Shape, ShapeKind, Side};
+use crate::model::{Dash, DiagramDoc, RelationKind, Shape, ShapeKind, Side, color_hex, parse_color};
 use std::collections::HashMap;
 
 pub(crate) fn gen_arrow(kind: RelationKind) -> &'static str {
@@ -66,15 +66,62 @@ pub(crate) fn puml_safe(s: &str) -> String {
     }
 }
 
+/// Font of the style editor as creole tags; they work per line.
+fn font_tags(sh: &Shape) -> String {
+    let Some(st) = &sh.style else {
+        return String::new();
+    };
+    let size = st.font_size.map(|s| format!("<size:{}>", s.round()));
+    let font = st.font.as_ref().map(|f| format!("<font:{f}>"));
+    size.unwrap_or_default() + &font.unwrap_or_default()
+}
+
+/// ` #fill;line:..;text:..;line.dashed`, or nothing.
+fn inline_style(sh: &Shape, kw: &str) -> String {
+    let Some(st) = &sh.style else {
+        return String::new();
+    };
+    let hex = |c: &Option<String>| {
+        let c = parse_color(c.as_deref()?)?;
+        Some(color_hex(c).trim_start_matches('#').to_string())
+    };
+    let mut parts: Vec<String> = hex(&st.fill).into_iter().collect();
+    // PlantUML takes only a fill on these two.
+    if kw != "object" && (kw != "note" || sh.note_of.is_some()) {
+        parts.extend(hex(&st.stroke).map(|c| format!("line:{c}")));
+        parts.extend(hex(&st.text).map(|c| format!("text:{c}")));
+        match st.dash {
+            Some(Dash::Dashed) => parts.push("line.dashed".into()),
+            Some(Dash::Dotted) => parts.push("line.dotted".into()),
+            _ => {}
+        }
+    }
+    if parts.is_empty() {
+        return String::new();
+    }
+    format!(" #{}", parts.join(";"))
+}
+
 pub(crate) fn decl(sh: &Shape, alias: &str) -> String {
     let kw = keyword_for(sh);
-    let flat = sh.label.replace('\n', "\\n").replace('"', "'");
-    let stereo = match &sh.tool {
+    let font = font_tags(sh);
+    let flat: Vec<String> = sh
+        .label
+        .replace('"', "'")
+        .split('\n')
+        .map(|l| format!("{font}{l}"))
+        .collect();
+    let stereo = match (&sh.stereo, &sh.tool) {
+        (Some(s), _) => format!(" <<{s}>>"),
         // `enum` already says Enumeration; other tool names are stereotypes.
-        Some(t) if t.to_lowercase() != kw && t != "Enumeration" => format!(" <<{t}>>"),
+        (_, Some(t)) if t.to_lowercase() != kw && t != "Enumeration" => format!(" <<{t}>>"),
         _ => String::new(),
     };
-    format!("{kw} \"{flat}\" as {alias}{stereo}")
+    format!(
+        "{kw} \"{}\" as {alias}{stereo}{}",
+        flat.join("\\n"),
+        inline_style(sh, &kw)
+    )
 }
 
 pub fn describe_shape(sh: &Shape) -> String {
@@ -116,7 +163,12 @@ pub fn generate_keyed(d: &DiagramDoc) -> (String, HashMap<String, String>) {
     let mixing_on = lines
         .iter()
         .any(|l| l.starts_with("allowmixing") || l.starts_with("allow_mixing"));
-    if classy && other && !mixing_on {
+    // Only these: PlantUML would read a sequence diagram, not shapes.
+    const LIFELINES: &[&str] = &[
+        "actor", "boundary", "control", "entity", "database", "collections", "queue",
+    ];
+    let sequence = !kws.is_empty() && kws.iter().all(|k| LIFELINES.contains(&k.as_str()));
+    if (classy && other || sequence) && !mixing_on {
         lines.push("allowmixing".into());
     }
     let ids: Vec<&str> = d.shapes.iter().map(|s| s.id.as_str()).collect();
@@ -129,7 +181,8 @@ pub fn generate_keyed(d: &DiagramDoc) -> (String, HashMap<String, String>) {
             .next()
             .filter(|l| !l.is_empty())
             .unwrap_or(&s.id);
-        let mut alias = puml_safe(first);
+        let own = s.alias.as_ref().filter(|a| puml_safe(a) == **a);
+        let mut alias = own.cloned().unwrap_or_else(|| puml_safe(first));
         if used.contains(&alias) {
             let suffix: String = s.id.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
             alias = format!("{alias}_{suffix}");
@@ -157,12 +210,13 @@ pub fn generate_keyed(d: &DiagramDoc) -> (String, HashMap<String, String>) {
                 let side = s.note_side.unwrap_or(Side::Right).as_str();
                 // PlantUML tags a note with its first body line (0-based).
                 keys.insert(s.id.clone(), format!("line:{}", lines.len() + 1));
-                lines.push(format!("note {side} of {target}"));
+                lines.push(format!("note {side} of {target}{}", inline_style(s, "note")));
+                let font = font_tags(s);
                 for ln in s.label.split('\n') {
                     lines.push(if ln.is_empty() {
                         String::new()
                     } else {
-                        format!("  {ln}")
+                        format!("  {font}{ln}")
                     });
                 }
                 lines.push("end note".into());

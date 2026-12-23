@@ -206,15 +206,18 @@ impl OpenPlant {
         .size_full();
 
         let tool = self.wb.active_tool.clone();
-        let hint = (tool != "Select").then(|| {
-            let text = if crate::model::toolbox::is_edge_tool(&tool) {
+        let over_arrow = idle && self.cursor == CursorStyle::PointingHand;
+        let hint = (tool != "Select" || over_arrow).then(|| {
+            let text = if over_arrow {
+                "Click: add a connected shape. Drag: connect to another shape.".to_string()
+            } else if crate::model::toolbox::is_edge_tool(&tool) {
                 if self.pending_from.is_some() {
-                    format!("{tool}: klik shape tujuan (Esc batal)")
+                    format!("{tool}: click the target shape (Esc cancels)")
                 } else {
-                    format!("{tool}: klik shape sumber (Esc batal)")
+                    format!("{tool}: click the source shape (Esc cancels)")
                 }
             } else {
-                format!("{tool}: klik canvas untuk menaruh (Esc selesai)")
+                format!("{tool}: click the canvas to place (Esc to finish)")
             };
             div()
                 .absolute()
@@ -241,7 +244,7 @@ impl OpenPlant {
                         .shadow_lg()
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .child(text)
-                        .child(
+                        .children((!over_arrow).then(|| {
                             div()
                                 .id("tool-hint-x")
                                 .test_support()
@@ -255,8 +258,8 @@ impl OpenPlant {
                                     this.wb.active_tool = "Select".into();
                                     this.focus_canvas(w, cx);
                                     cx.notify();
-                                })),
-                        ),
+                                }))
+                        })),
                 )
         });
         let editor = self.editing.as_ref().and_then(|ed| {

@@ -20,28 +20,43 @@ impl OpenPlant {
         let wb = &mut self.wb;
         match id {
             "file.new" => {
-                wb.reset();
-                self.prop.node = None;
+                return self.guard_unsaved(
+                    |this, _, cx| {
+                        this.wb.reset();
+                        this.prop.node = None;
+                        this.watch = None;
+                        this.load_task = None;
+                        this.mark_clean();
+                        cx.notify();
+                    },
+                    window,
+                    cx,
+                );
             }
-            "file.open" => return self.open_file(false, window, cx),
+            "file.open" => {
+                return self.guard_unsaved(
+                    |this, window, cx| this.open_file(false, window, cx),
+                    window,
+                    cx,
+                );
+            }
             "file.import-puml" => return self.open_file(true, window, cx),
-            "file.save" => return self.save(false, window, cx),
-            "file.save-as" => return self.save(true, window, cx),
+            "file.save" => return self.save(false, None, window, cx),
+            "file.save-as" => return self.save(true, None, window, cx),
             "file.export-puml" => {
                 let text = generate_plantuml(wb.doc());
                 let name = format!("{}.puml", wb.doc().name);
-                return self.save_dialog(
+                return self.export(
                     name,
                     text.into_bytes(),
                     "PlantUML exported.",
-                    false,
                     window,
                     cx,
                 );
             }
             "file.export-svg" => return self.export_rendered(false, window, cx),
             "file.export-png" => return self.export_rendered(true, window, cx),
-            "app.quit" => cx.quit(),
+            "app.quit" => return self.guard_unsaved(|_, _, cx| cx.quit(), window, cx),
             "window.minimize" => window.minimize_window(),
             "edit.undo" => {
                 if !wb.undo() {

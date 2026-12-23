@@ -115,6 +115,7 @@ impl OpenPlant {
             .bg(c(PANEL))
             .border_color(c(LINE))
             .pl(px(8.))
+            .on_close_window(cx.listener(|this, _, w, cx| this.run("app.quit", w, cx)))
             .child(bar)
             .into_any_element()
     }

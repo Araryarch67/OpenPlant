@@ -1,8 +1,7 @@
 //! Real PlantUML through a local `plantuml.jar` (Java): the only renderer.
-//! Previews and exports come from it, and its layout/colors are copied onto
-//! the canvas.
+//! Previews and exports come from it, and its layout is copied onto the canvas.
 
-use crate::model::{DiagramDoc, ShapeStyle};
+use crate::model::DiagramDoc;
 use crate::services::settings::{Settings, config_dir};
 use regex::Regex;
 use std::collections::HashMap;
@@ -35,6 +34,7 @@ pub fn installed_jar(s: &Settings) -> Option<PathBuf> {
 }
 
 fn command(program: &str) -> Command {
+    #[cfg_attr(not(windows), allow(unused_mut))]
     let mut c = Command::new(program);
     // No console window flashing up from the GUI on Windows.
     #[cfg(windows)]
@@ -86,8 +86,7 @@ static DIAGRAM_TYPE: LazyLock<Regex> =
 /// component, deployment), SEQUENCE, ACTIVITY, STATE, ... `None` when it
 /// does not render.
 pub fn diagram_type(jar: &Path, text: &str) -> Option<String> {
-    let svg = render_svg(jar, text).ok()?;
-    Some(DIAGRAM_TYPE.captures(&svg)?[1].to_string())
+    check(text, Some(jar)).1
 }
 
 fn render(jar: &Path, text: &str, format: &str) -> Result<Vec<u8>, String> {
@@ -125,16 +124,21 @@ fn render(jar: &Path, text: &str, format: &str) -> Result<Vec<u8>, String> {
 /// Problems that keep `text` from rendering. PlantUML itself is the judge;
 /// without a jar only the envelope is checked. Empty = good.
 pub fn validate(text: &str, jar: Option<&Path>) -> Vec<String> {
-    let mut issues = vec![];
+    check(text, jar).0
+}
+
+/// `validate` and `diagram_type` from a single PlantUML run.
+pub fn check(text: &str, jar: Option<&Path>) -> (Vec<String>, Option<String>) {
+    let (mut issues, mut kind) = (vec![], None);
     if !text.contains("@startuml") || !text.contains("@enduml") {
         issues.push("Missing @startuml / @enduml.".to_string());
     }
-    if let Some(jar) = jar
-        && let Err(e) = render_svg(jar, text)
-    {
-        issues.push(format!("PlantUML: {e}"));
+    match jar.map(|j| render_svg(j, text)) {
+        Some(Ok(svg)) => kind = DIAGRAM_TYPE.captures(&svg).map(|c| c[1].to_string()),
+        Some(Err(e)) => issues.push(format!("PlantUML: {e}")),
+        None => {}
     }
-    issues
+    (issues, kind)
 }
 
 /// Rasterises PlantUML's SVG (preview thumbnails, MCP images).
@@ -166,13 +170,11 @@ pub struct Placed {
     pub y: f32,
     pub w: f32,
     pub h: f32,
-    pub fill: Option<String>,
-    pub stroke: Option<String>,
-    pub text: Option<String>,
 }
 
 static GROUP: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r#"<g class="(?:entity|cluster)"([^>]*)>(.*?)</g>"#).unwrap());
+    LazyLock::new(|| Regex::new(r#"<g class="(?:entity|cluster)"([^>]*)>"#).unwrap());
+static G_TAG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"<g\b[^>]*>|</g>").unwrap());
 static ELEM: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"<(rect|ellipse|path|polygon|text)\b([^>]*)>").unwrap());
 static ATTR: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"([\w-]+)="([^"]*)""#).unwrap());
@@ -201,10 +203,8 @@ fn path_points(d: &str) -> Vec<(f32, f32)> {
     flush(cmd, &mut nums);
     out
 }
-static STROKE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"stroke:(#[0-9A-Fa-f]{3,8})").unwrap());
 
-/// Bounding box and colors of every entity/cluster in PlantUML's SVG, keyed
+/// Bounding box of every entity/cluster in PlantUML's SVG, keyed
 /// by alias (last segment of the qualified name) or `line:N` for notes.
 pub fn parse_layout(svg: &str) -> HashMap<String, Placed> {
     groups(svg).into_iter().map(|(k, p, _)| (k, p)).collect()
@@ -237,10 +237,28 @@ pub fn sprites(svg: &str) -> Vec<(String, Placed, String)> {
         .collect()
 }
 
-/// (key, box + colors, the group's own SVG) per entity/cluster.
+/// Length of the `<g>...</g>` element `s` starts with. Members with a
+/// visibility sit in groups of their own inside it.
+fn group_len(s: &str) -> Option<usize> {
+    let mut depth = 0;
+    for m in G_TAG.find_iter(s) {
+        depth += if m.as_str() == "</g>" { -1 } else { 1 };
+        if depth == 0 {
+            return Some(m.end());
+        }
+    }
+    None
+}
+
+/// (key, box, the group's own SVG) per entity/cluster.
 fn groups(svg: &str) -> Vec<(String, Placed, String)> {
     let mut out = vec![];
     for g in GROUP.captures_iter(svg) {
+        let from = g.get(0).unwrap().start();
+        let Some(len) = group_len(&svg[from..]) else {
+            continue;
+        };
+        let group = &svg[from..from + len];
         let head: HashMap<&str, &str> = ATTR
             .captures_iter(g.get(1).unwrap().as_str())
             .map(|c| (c.get(1).unwrap().as_str(), c.get(2).unwrap().as_str()))
@@ -261,8 +279,7 @@ fn groups(svg: &str) -> Vec<(String, Placed, String)> {
             x1 = x1.max(x);
             y1 = y1.max(y);
         };
-        let (mut fill, mut stroke, mut text) = (None, None, None);
-        for e in ELEM.captures_iter(&g[2]) {
+        for e in ELEM.captures_iter(group) {
             let a: HashMap<&str, &str> = ATTR
                 .captures_iter(e.get(2).unwrap().as_str())
                 .map(|c| (c.get(1).unwrap().as_str(), c.get(2).unwrap().as_str()))
@@ -278,7 +295,6 @@ fn groups(svg: &str) -> Vec<(String, Placed, String)> {
                     grow(f("cx") + f("rx"), f("cy") + f("ry"));
                 }
                 "text" => {
-                    text = text.or(a.get("fill").map(|s| s.to_string()));
                     grow(f("x"), f("y") - 14.0);
                     grow(f("x") + f("textLength"), f("y") + 4.0);
                 }
@@ -289,20 +305,6 @@ fn groups(svg: &str) -> Vec<(String, Placed, String)> {
                     }
                 }
             }
-            if &e[1] != "text" {
-                if fill.is_none() {
-                    fill = a
-                        .get("fill")
-                        .filter(|f| f.starts_with('#'))
-                        .map(|s| s.to_string());
-                }
-                if stroke.is_none() {
-                    stroke = a
-                        .get("style")
-                        .and_then(|s| STROKE.captures(s))
-                        .map(|c| c[1].to_string());
-                }
-            }
         }
         if x1 > x0 && y1 > y0 {
             let placed = Placed {
@@ -310,17 +312,14 @@ fn groups(svg: &str) -> Vec<(String, Placed, String)> {
                 y: y0,
                 w: x1 - x0,
                 h: y1 - y0,
-                fill,
-                stroke,
-                text,
             };
-            out.push((key, placed, g[0].to_string()));
+            out.push((key, placed, group.to_string()));
         }
     }
     out
 }
 
-/// Moves shapes to PlantUML's layout and takes its colors. `keys` maps shape
+/// Moves shapes to PlantUML's layout. `keys` maps shape
 /// id -> SVG key (from `generate_keyed`). Returns how many shapes moved.
 pub fn apply_layout(
     doc: &mut DiagramDoc,
@@ -338,10 +337,6 @@ pub fn apply_layout(
         sh.h = p.h.round().max(20.0);
         // Our member rows are a bit taller than PlantUML's; never clip them.
         sh.fit_members();
-        let st = sh.style.get_or_insert_with(ShapeStyle::default);
-        st.fill = p.fill.clone().or(st.fill.take());
-        st.stroke = p.stroke.clone().or(st.stroke.take());
-        st.text = p.text.clone().or(st.text.take());
         n += 1;
     }
     n
@@ -366,6 +361,15 @@ mod tests {
     }
 
     #[test]
+    fn members_with_visibility_stay_in_the_sprite() {
+        let svg = r##"<svg><g class="entity" data-qualified-name="A" id="e1"><rect x="0" y="0" width="50" height="60" fill="#F1F1F1"/><g data-visibility-modifier="PUBLIC_FIELD"><ellipse cx="8" cy="40" rx="3" ry="3" fill="none"/></g><text x="14" y="44" textLength="30">id</text></g></svg>"##;
+        let (_, p, frag) = sprites(svg).remove(0);
+        assert_eq!((p.w, p.h), (50.0, 60.0));
+        assert!(frag.contains(">id</text></g></svg>"), "{frag}");
+        assert!(svg_to_png(&frag, 1.0).is_ok());
+    }
+
+    #[test]
     fn arcs_do_not_stretch_boxes() {
         let pts = path_points("M1654,1733 L1654,1867 A6,6 0 0 0 1660,1873 L1926,1873");
         assert_eq!(
@@ -380,14 +384,11 @@ mod tests {
     }
 
     #[test]
-    fn reads_boxes_colors_and_note_lines() {
+    fn reads_boxes_and_note_lines() {
         let p = parse_layout(SVG);
         assert_eq!(p.len(), 4);
         let us = &p["US"];
         assert_eq!((us.x, us.y, us.w, us.h), (31.0, 40.0, 120.0, 36.0));
-        assert_eq!(us.fill.as_deref(), Some("#DBEAFE"));
-        assert_eq!(us.stroke.as_deref(), Some("#2563EB"));
-        assert_eq!(us.text.as_deref(), Some("#0F172A"));
         assert_eq!(p["Core_Domain"].w, 168.0);
         assert_eq!((p["line:5"].x, p["line:5"].w), (200.0, 70.0));
         let b = &p["B"];

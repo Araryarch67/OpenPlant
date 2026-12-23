@@ -25,6 +25,8 @@ impl Workbench {
             note_of: None,
             style: None,
             members: vec![],
+            alias: None,
+            stereo: None,
         };
         let id = shape.id.clone();
         self.project.active_mut().shapes.push(shape);

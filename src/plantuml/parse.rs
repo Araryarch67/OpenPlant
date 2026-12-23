@@ -1,7 +1,7 @@
 //! Line-by-line parser: declarations, nesting, notes, relations.
 
 use super::*;
-use crate::model::{Relation, Shape, ShapeKind, Side, nid};
+use crate::model::{Relation, Shape, ShapeKind, ShapeStyle, Side, nid};
 use std::collections::HashMap;
 
 pub(crate) struct Parser {
@@ -30,7 +30,22 @@ impl Parser {
         }
         let id = nid("p");
         self.index.insert(key, id.clone());
-        let label = display.replace("\\n", "\n");
+        let mut style: Option<ShapeStyle> = None;
+        let label = display
+            .replace("\\n", "\n")
+            .split('\n')
+            .map(|l| {
+                let c = FONT_TAGS.captures(l).expect("every part is optional");
+                if let Some(s) = c.get(1).and_then(|m| m.as_str().parse().ok()) {
+                    style.get_or_insert_default().font_size = Some(s);
+                }
+                if let Some(f) = c.get(2) {
+                    style.get_or_insert_default().font = Some(f.as_str().into());
+                }
+                l[c[0].len()..].to_string()
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
         let lines = label.split('\n').count() as f32;
         let w = 170.0;
         let h = match kind {
@@ -53,10 +68,25 @@ impl Parser {
             parent_id: None,
             note_side: None,
             note_of: None,
-            style: None,
+            style,
             members: vec![],
+            alias: alias
+                .filter(|a| !a.starts_with("__note"))
+                .map(str::to_string),
+            stereo: None,
         });
         id
+    }
+
+    fn set_style(&mut self, id: &str, st: ShapeStyle) {
+        if let Some(s) = self.shapes.iter_mut().find(|s| s.id == id) {
+            let old = s.style.take().unwrap_or_default();
+            s.style = Some(ShapeStyle {
+                font: old.font,
+                font_size: old.font_size,
+                ..st
+            });
+        }
     }
 
     fn track_parent(&mut self, id: &str) {
@@ -72,8 +102,7 @@ impl Parser {
     }
 }
 
-/// Lines of a `{ ... }` class body up to its closing `}`; separators
-/// (`--`, `==`, `..`, `__`) and comments are dropped.
+/// Lines of a `{ ... }` class body up to its closing `}`.
 fn take_body(lines: &[&str], idx: &mut usize) -> Vec<String> {
     let mut out = vec![];
     while *idx < lines.len() {
@@ -82,11 +111,9 @@ fn take_body(lines: &[&str], idx: &mut usize) -> Vec<String> {
         if l == "}" {
             break;
         }
-        let separator = !l.is_empty() && l.chars().all(|c| "-=._ ".contains(c));
-        if l.is_empty() || separator || l.starts_with('\'') {
-            continue;
+        if !l.is_empty() {
+            out.push(l.to_string());
         }
-        out.push(l.to_string());
     }
     out
 }
@@ -117,6 +144,7 @@ pub fn parse_plantuml(text: &str) -> ParsedDiagram {
     let mut preamble: Vec<String> = vec![];
     let mut legend: Vec<String> = vec![];
     let mut pkg_blocks_seen = false;
+    let mut started = false;
 
     let lines: Vec<&str> = text.split('\n').collect();
     // (closing line, keep into preamble?)
@@ -130,7 +158,7 @@ pub fn parse_plantuml(text: &str) -> ParsedDiagram {
             continue;
         }
         if let Some((close, to_preamble)) = skip {
-            let done = line == close || line == "endlegend";
+            let done = line == close || line == "endlegend" || line == "end legend";
             let keep = if done {
                 line.to_string()
             } else {
@@ -168,6 +196,8 @@ pub fn parse_plantuml(text: &str) -> ParsedDiagram {
                             .filter(|s| !s.is_empty()),
                     ),
                 );
+            } else {
+                preamble.push(line.to_string());
             }
             continue;
         }
@@ -180,6 +210,9 @@ pub fn parse_plantuml(text: &str) -> ParsedDiagram {
         }
         if let Some(rest) = line.strip_prefix("@startuml") {
             let rest = rest.trim();
+            if std::mem::replace(&mut started, true) {
+                p.skipped.push(line.to_string()); // a second diagram in the file
+            }
             if !rest.is_empty() && title.is_none() {
                 title = Some(rest.replace('_', " "));
             }
@@ -197,14 +230,21 @@ pub fn parse_plantuml(text: &str) -> ParsedDiagram {
         }
 
         if let Some(c) = NOTE_START.captures(line) {
-            let mut body = vec![];
-            while idx < lines.len() && lines[idx].trim() != "end note" {
-                body.push(lines[idx].trim().to_string());
+            let label = if let Some(one) = c.get(4) {
+                one.as_str().trim().to_string()
+            } else {
+                let mut body = vec![];
+                while idx < lines.len() && !matches!(lines[idx].trim(), "end note" | "endnote") {
+                    body.push(lines[idx].trim().to_string());
+                    idx += 1;
+                }
                 idx += 1;
-            }
-            idx += 1;
-            let label = body.join("\n");
-            if !label.is_empty() {
+                body.join("\n")
+            };
+            let style = c.get(3).map(|m| parse_style(&m.as_str()[1..]));
+            if label.is_empty() || style == Some(None) {
+                p.skipped.push(line.to_string());
+            } else {
                 let key = format!("__note{}", p.shapes.len());
                 let id = p.ensure(&label, ShapeKind::Note, Some(&key), "Note");
                 let side = match &c[1] {
@@ -213,28 +253,11 @@ pub fn parse_plantuml(text: &str) -> ParsedDiagram {
                     "bottom" => Side::Bottom,
                     _ => Side::Right,
                 };
+                if let Some(Some(st)) = style {
+                    p.set_style(&id, st);
+                }
                 p.note_targets.push((id.clone(), side, c[2].to_string()));
                 p.track_parent(&id);
-            }
-            continue;
-        }
-
-        if let Some(c) = ABSTRACT.captures(line) {
-            if let Some((name, alias)) = parse_decl_rest(&c[1]) {
-                let key = alias.clone().unwrap_or(name.clone());
-                let id = match p.index.get(&key) {
-                    Some(id) => id.clone(),
-                    None => {
-                        let id =
-                            p.ensure(&name, ShapeKind::Class, alias.as_deref(), "Abstract Class");
-                        p.track_parent(&id);
-                        id
-                    }
-                };
-                if OPEN_BRACE_END.is_match(line) {
-                    let body = take_body(&lines, &mut idx);
-                    p.add_members(&id, body);
-                }
             }
             continue;
         }
@@ -246,6 +269,8 @@ pub fn parse_plantuml(text: &str) -> ParsedDiagram {
                     let id = p.ensure(&name, ShapeKind::Interface, alias.as_deref(), "Interface");
                     p.track_parent(&id);
                 }
+            } else {
+                p.skipped.push(line.to_string());
             }
             continue;
         }
@@ -269,53 +294,62 @@ pub fn parse_plantuml(text: &str) -> ParsedDiagram {
             continue;
         }
 
-        if let Some(c) = DECL_RE.captures(line) {
-            let kw = c[1].to_string();
-            let (kind, base_tool) = keyword(&kw).expect("DECL_RE keywords are mapped");
-            let mut rest = c[2].to_string();
-            if kw == "note"
-                && let Some(s) = NOTE_SINGLE.captures(&rest)
-            {
-                let key = format!("__note{}", p.shapes.len());
-                let id = p.ensure(s[2].trim(), ShapeKind::Note, Some(&key), "Note");
-                p.track_parent(&id);
-                continue;
+        let decl = match (ABSTRACT.captures(line), DECL_RE.captures(line)) {
+            (Some(c), _) => Some((ShapeKind::Class, "Abstract Class", c[1].to_string())),
+            (_, Some(c)) => {
+                let (kind, tool) = keyword(&c[1]).expect("DECL_RE keywords are mapped");
+                Some((kind, tool, c[2].to_string()))
             }
+            _ => None,
+        };
+        if let Some((kind, tool, rest)) = decl {
             let stereo = STEREO.captures(&rest).map(|s| s[1].trim().to_string());
-            rest = STEREO.replace_all(&rest, "").trim().to_string();
-            if let Some((name, alias)) = parse_decl_rest(&rest) {
-                let tool = stereo.unwrap_or_else(|| base_tool.to_string());
-                let nestable = matches!(
-                    kind,
-                    ShapeKind::Package
-                        | ShapeKind::Box
-                        | ShapeKind::Component
-                        | ShapeKind::Database
-                );
-                let opens = OPEN_BRACE_END.is_match(line) && nestable;
+            // One stereotype fits a shape; a second one stays in the text.
+            let mut rest = STEREO.replace(&rest, "").trim().to_string();
+            let opens_brace = rest.ends_with('{');
+            let bare = rest.trim_end_matches('{').trim_end().to_string();
+            let style = INLINE_STYLE.captures(&bare).map(|c| {
+                rest = c[1].to_string();
+                parse_style(&c[2])
+            });
+            let has_body = matches!(kind, ShapeKind::Class | ShapeKind::Interface);
+            let nestable = matches!(
+                kind,
+                ShapeKind::Package | ShapeKind::Box | ShapeKind::Component | ShapeKind::Database
+            );
+            let fits = style != Some(None) && (!opens_brace || has_body || nestable);
+            if let Some((name, alias)) = parse_decl_rest(&rest).filter(|_| fits) {
                 let key = alias.clone().unwrap_or(name.clone());
                 let is_new = !p.index.contains_key(&key);
-                let id = p.ensure(&name, kind, alias.as_deref(), &tool);
-                let has_body = OPEN_BRACE_END.is_match(line)
-                    && matches!(kind, ShapeKind::Class | ShapeKind::Interface);
-                if has_body {
+                let id = p.ensure(&name, kind, alias.as_deref(), tool);
+                if let Some(s) = p.shapes.iter_mut().find(|s| s.id == id) {
+                    s.stereo = stereo.or(s.stereo.take());
+                }
+                if let Some(Some(st)) = style {
+                    p.set_style(&id, st);
+                }
+                if opens_brace && has_body {
                     let body = take_body(&lines, &mut idx);
                     p.add_members(&id, body);
                 }
                 if is_new {
                     p.track_parent(&id);
-                    if opens {
-                        pkg_blocks_seen = true;
-                        p.children_of.entry(id.clone()).or_default();
-                        p.pkg_stack.push(id);
-                    }
                 }
+                if opens_brace && nestable {
+                    pkg_blocks_seen = true;
+                    p.children_of.entry(id.clone()).or_default();
+                    p.pkg_stack.push(id);
+                }
+            } else {
+                p.skipped.push(line.to_string());
             }
             continue;
         }
 
         let mut matched = false;
-        for arrow in REL_ARROWS {
+        // `A::field --> B` points at a member; the canvas has no such ends.
+        let arrows = if line.contains("::") { &[] } else { REL_ARROWS };
+        for arrow in arrows {
             let Some(at) = line.find(arrow) else { continue };
             if at == 0 {
                 continue;
@@ -344,24 +378,35 @@ pub fn parse_plantuml(text: &str) -> ParsedDiagram {
             if left.is_empty() || right.is_empty() {
                 continue;
             }
-            // Plain tokens must be one word; quoted/wrapped ones may hold spaces.
-            if raw_left.trim() == left && left.contains(char::is_whitespace) {
+            // Plain tokens must be simple names; quoted/wrapped ones may hold spaces.
+            if raw_left.trim() == left && !BARE.is_match(&left) {
                 continue;
             }
-            if raw_right.trim() == right && right.contains(char::is_whitespace) {
+            if raw_right.trim() == right && !BARE.is_match(&right) {
                 continue;
             }
             let (gf, tf) = guess(raw_left);
             let (gt, tt) = guess(&raw_right);
             let from = match p.index.get(&left) {
                 Some(id) => id.clone(),
-                None => p.ensure(&left, gf, None, tf),
+                None => {
+                    let id = p.ensure(&left, gf, None, tf);
+                    p.track_parent(&id);
+                    id
+                }
             };
             let to = match p.index.get(&right) {
                 Some(id) => id.clone(),
-                None => p.ensure(&right, gt, None, tt),
+                None => {
+                    let id = p.ensure(&right, gt, None, tt);
+                    p.track_parent(&id);
+                    id
+                }
             };
-            let (ff, tt, from_mult, to_mult) = if arrow.starts_with('<') {
+            // `B --o A` is `A o-- B`: the whole (diamond) comes first.
+            let (ff, tt, from_mult, to_mult) = if arrow.starts_with('<')
+                || arrow.ends_with(['o', '*'])
+            {
                 (to, from, to_mult, from_mult)
             } else {
                 (from, to, from_mult, to_mult)
@@ -412,8 +457,10 @@ pub fn parse_plantuml(text: &str) -> ParsedDiagram {
         if let Some((x, y, tool)) = saved {
             sh.x = x.round();
             sh.y = y.round();
-            if tool.is_some() && sh.tool.is_none() {
-                sh.tool = tool.clone();
+            // Toolbox elements PlantUML has no keyword for are written as
+            // stereotypes; the comment tells them from real ones.
+            if tool.is_some() && *tool == sh.stereo {
+                sh.tool = sh.stereo.take();
             }
         }
     }

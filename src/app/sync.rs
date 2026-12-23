@@ -64,12 +64,6 @@ impl OpenPlant {
         cx.notify();
     }
 
-    /// PlantUML's diagram type for `text`, asked synchronously (file open).
-    pub fn plantuml_type(&self, text: &str) -> Option<String> {
-        let jar = renderer::installed_jar(&self.settings).filter(|_| !cfg!(test))?;
-        renderer::diagram_type(&jar, text)
-    }
-
     /// Text without saved `' pos` comments gets PlantUML's own layout.
     pub fn layout_if_unplaced(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         // UI tests stay hermetic: no Java process behind their back.
@@ -78,7 +72,7 @@ impl OpenPlant {
         }
     }
 
-    /// Lays the canvas out like the real PlantUML: positions/colors of its
+    /// Lays the canvas out like the real PlantUML: positions of its
     /// render are copied onto the shapes (one undo step).
     /// `user`: clicked by the user, so report problems instead of staying quiet.
     pub fn render_with_plantuml(
@@ -109,6 +103,7 @@ impl OpenPlant {
                     Ok(placed) => {
                         let mut n = 0;
                         if this.wb.project.active_diagram_id == diagram {
+                            let was_clean = !this.is_dirty();
                             this.wb.checkpoint();
                             n = renderer::apply_layout(
                                 this.wb.project.active_mut(),
@@ -117,7 +112,7 @@ impl OpenPlant {
                             );
                             this.wb.touch();
                             this.pending_fit = true;
-                            if !user {
+                            if !user && was_clean {
                                 // Automatic layout of a freshly loaded file is not a user edit.
                                 this.mark_clean();
                             }
@@ -161,7 +156,7 @@ impl OpenPlant {
             let _ = this.update_in(cx, |this, window, cx| match result {
                 Ok(bytes) => {
                     let ok = if png { "PNG exported." } else { "SVG exported." };
-                    this.save_dialog(name, bytes, ok, false, window, cx)
+                    this.export(name, bytes, ok, window, cx)
                 }
                 Err(e) => this.toast(ToastKind::Error, format!("Export failed: {e}"), window, cx),
             });

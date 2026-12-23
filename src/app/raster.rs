@@ -169,6 +169,7 @@ impl OpenPlant {
         if r.diagram != self.wb.project.active_diagram_id {
             return;
         }
+        let was_clean = !self.is_dirty();
         let doc = self.wb.project.active_mut();
         let containers: HashSet<String> =
             doc.shapes.iter().filter_map(|s| s.parent_id.clone()).collect();
@@ -180,6 +181,9 @@ impl OpenPlant {
                 s.w = p.w.round().max(20.0);
                 s.h = p.h.round().max(20.0);
             }
+        }
+        if was_clean {
+            self.mark_clean();
         }
     }
 

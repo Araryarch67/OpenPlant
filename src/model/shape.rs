@@ -72,11 +72,11 @@ pub struct ShapeStyle {
     pub align: Option<Align>,
 }
 
-pub const DEFAULT_FILL: &str = "#ffffff";
+pub const DEFAULT_FILL: &str = "#f1f1f1";
 
-pub const DEFAULT_STROKE: &str = "#777777";
+pub const DEFAULT_STROKE: &str = "#181818";
 
-pub const DEFAULT_TEXT: &str = "#111111";
+pub const DEFAULT_TEXT: &str = "#000000";
 
 pub const DEFAULT_FONT: &str = "Space Grotesk, sans-serif";
 
@@ -109,6 +109,17 @@ pub struct Shape {
     /// split into compartments the way PlantUML does.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub members: Vec<String>,
+    /// Name the PlantUML text uses for this shape, when it chose one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alias: Option<String>,
+    /// `<<text>>` of the PlantUML declaration.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stereo: Option<String>,
+}
+
+/// `--`, `==`, `..`, `__` between class members.
+pub fn is_separator(m: &str) -> bool {
+    m.len() >= 2 && m.chars().all(|c| "-=._ ".contains(c))
 }
 
 /// Height of one member row in a class box.
@@ -147,6 +158,7 @@ impl Shape {
             .members
             .iter()
             .map(String::as_str)
+            .filter(|m| !is_separator(m) && !m.starts_with('\''))
             .partition(|m| !m.contains('('));
         let block = |n: usize| {
             if n == 0 {

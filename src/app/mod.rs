@@ -18,7 +18,6 @@ use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
 use gpui_kit::*;
 use std::cell::Cell;
 use std::collections::HashSet;
-use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -182,6 +181,11 @@ pub struct OpenPlant {
     pub setup_msg: String,
     /// File shown in the window, followed for outside changes (e.g. MCP agents).
     pub watch: Option<files::Watch>,
+    /// Project state last loaded or saved; differs once there are unsaved edits.
+    pub clean: String,
+    pub load_task: Option<Task<()>>,
+    /// The "save your changes?" question is on screen.
+    pub asking: bool,
     pub md_input: Entity<TextareaState>,
     pub md_preview: bool,
     pub md_doc: String,
@@ -232,6 +236,7 @@ impl OpenPlant {
                     let v = inp.read(cx).value().to_string();
                     this.md_doc = v.clone();
                     this.wb.node_docs.insert(id, v);
+                    this.wb.project.modified = true;
                 }
             }),
         );
@@ -292,6 +297,9 @@ impl OpenPlant {
             setup_busy: false,
             setup_msg: String::new(),
             watch: None,
+            clean: String::new(),
+            load_task: None,
+            asking: false,
             md_input,
             md_preview: false,
             md_doc: String::new(),
@@ -300,6 +308,18 @@ impl OpenPlant {
             auto_fit: None,
             _subs: subs,
         };
+        this.mark_clean();
+        let view = cx.entity().downgrade();
+        window.on_window_should_close(cx, move |window, cx| {
+            view.update(cx, |this, cx| {
+                let close = !this.is_dirty();
+                if !close {
+                    this.run("app.quit", window, cx);
+                }
+                close
+            })
+            .unwrap_or(true)
+        });
         if setup_open {
             this.setup_check(window, cx);
         }
@@ -320,12 +340,6 @@ impl OpenPlant {
             .detach();
         }
         this
-    }
-
-    /// `openplant <file>`: open a project or PlantUML file at startup.
-    pub fn open_path(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        let contents = std::fs::read_to_string(&path);
-        self.load_contents(path, contents, false, window, cx);
     }
 
     pub fn xf(&self) -> Xf {

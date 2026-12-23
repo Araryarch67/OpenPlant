@@ -314,6 +314,13 @@ fn hover_arrow_click_adds_connected_shape(cx: &mut TestAppContext) {
     let s = ui.shape("c1");
     let xf = ui.read(|a| a.xf());
     let (ax, ay, _, _) = connect_arrows(&s, &xf)[2]; // bottom arrow
+    // Like a real pointer: across the gap between the shape and its arrow.
+    let edge = xf.sy(s.y + s.h);
+    for y in [edge - 2.0, edge + 3.0, ay] {
+        ui.mv(point(px(ax), px(y)), None, Default::default());
+        assert_eq!(ui.read(|a| a.hover.clone()).as_deref(), Some("c1"), "{y}");
+    }
+    assert!(ui.exists("tool-hint"), "says what the arrow does");
     ui.click_at(point(px(ax), px(ay)), MouseButton::Left, Default::default());
     let new = ui.doc(|d| d.shapes.last().cloned()).unwrap();
     assert_eq!(new.kind(), s.kind(), "same kind as the source");
