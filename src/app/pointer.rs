@@ -80,6 +80,11 @@ impl OpenPlant {
         if tool != "Select" && !is_edge_tool(&tool) {
             let (w, h) = toolbox::default_size(toolbox::shape_kind(&tool));
             self.wb.add_shape(&tool, wx - w / 2.0, wy - h / 2.0, None);
+            // One element per pick, so the next click doesn't stack another;
+            // Shift keeps the tool for placing several.
+            if !ev.modifiers.shift {
+                self.wb.active_tool = "Select".into();
+            }
             return;
         }
         if is_edge_tool(&tool) {
@@ -100,6 +105,9 @@ impl OpenPlant {
                     };
                     let msg = format!("{tool}: {} → {}.", name(&from), name(&id));
                     self.pending_from = None;
+                    if !ev.modifiers.shift {
+                        self.wb.active_tool = "Select".into();
+                    }
                     self.toast(ToastKind::Success, msg, window, cx);
                 }
                 (None, _) => self.pending_from = None,

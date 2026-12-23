@@ -217,12 +217,12 @@ impl OpenPlant {
                 "Click to add a connected element, or drag to an existing one.".to_string()
             } else if crate::model::toolbox::is_edge_tool(&tool) {
                 if self.pending_from.is_some() {
-                    format!("{tool}: click the target shape (Esc cancels)")
+                    format!("{tool}: now click the element to connect to")
                 } else {
-                    format!("{tool}: click the source shape (Esc cancels)")
+                    format!("{tool}: click the element to start from")
                 }
             } else {
-                format!("{tool}: click the canvas to place (Esc to finish)")
+                format!("{tool}: click where you want it")
             };
             div()
                 .absolute()
