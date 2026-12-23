@@ -190,11 +190,26 @@ fn sidebar_diagrams_groups_and_resizer(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn statusbar_and_select_tool_buttons(cx: &mut TestAppContext) {
     let mut ui = Ui::open(cx);
+    // The drawer opens under the canvas and its top edge drags.
+    ui.click(id("strip-puml"));
+    let edge = ui.bounds("resize-drawer").center();
+    ui.drag(edge, point(edge.x, edge.y - px(100.)));
+    assert_eq!(ui.read(|a| a.wb.drawer_h), 400.0);
+    assert!(ui.exists("toolbox"));
+    ui.click(id("strip-puml"));
+
     ui.click(id("st-zoom-in"));
     assert!((ui.read(|a| a.wb.zoom) - 1.1).abs() < 1e-3);
     ui.click(id("st-zoom-out"));
     assert!((ui.read(|a| a.wb.zoom) - 1.0).abs() < 1e-3);
-    ui.click(id("tool-0-0"));
+    ui.update(|a, w, cx| {
+        a.tool_search.update(cx, |s, cx| s.set_value("data", w, cx));
+        cx.notify();
+    });
+    assert!(ui.exists(id("tool-3-3")), "found in a closed group");
+    assert!(!ui.exists(id("tool-0-0")));
+    ui.click(id("tool-3-3"));
+    assert_eq!(ui.read(|a| a.wb.active_tool.clone()), "Database");
     ui.click(id("tool-select"));
     assert_eq!(ui.read(|a| a.wb.active_tool.clone()), "Select");
 }

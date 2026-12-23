@@ -8,6 +8,7 @@ use std::path::PathBuf;
 pub struct Settings {
     pub sidebar_w: f32,
     pub navigator_w: f32,
+    pub drawer_h: f32,
     pub ai_provider: String,
     pub ai_endpoint: String,
     pub ai_local_endpoint: String,
@@ -23,6 +24,7 @@ impl Default for Settings {
         Self {
             sidebar_w: 264.0,
             navigator_w: 300.0,
+            drawer_h: 300.0,
             ai_provider: "local".into(),
             ai_endpoint: "https://api.openai.com/v1".into(),
             ai_local_endpoint: "http://localhost:11434/v1".into(),

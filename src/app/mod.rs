@@ -67,6 +67,10 @@ pub enum Drag {
         sx: f32,
         w0: f32,
     },
+    DrawerEdge {
+        sy: f32,
+        h0: f32,
+    },
 }
 
 #[derive(Clone, PartialEq)]
@@ -155,6 +159,7 @@ pub struct OpenPlant {
     pub shortcuts_open: bool,
     pub editing: Option<Editing>,
     pub explorer_search: Entity<InputState>,
+    pub tool_search: Entity<InputState>,
     pub explorer_sorted: bool,
     pub collapsed: HashSet<String>,
     pub closed_sections: HashSet<&'static str>,
@@ -207,7 +212,9 @@ impl OpenPlant {
         let mut wb = Workbench::new();
         wb.sidebar_w = settings.sidebar_w;
         wb.navigator_w = settings.navigator_w;
+        wb.drawer_h = settings.drawer_h;
         let explorer_search = cx.new(|cx| InputState::new(window, cx).placeholder("search"));
+        let tool_search = cx.new(|cx| InputState::new(window, cx).placeholder("Find an element"));
         let puml_input = cx.new(|cx| {
             TextareaState::new(window, cx).placeholder(
                 "@startuml\nclass Customer\nclass Order\nCustomer --> Order : places\n@enduml",
@@ -218,11 +225,9 @@ impl OpenPlant {
         });
         let ai = crate::services::ai::AiState::new(&settings, window, cx);
         let mut subs = vec![];
-        subs.push(
-            cx.subscribe_in(&explorer_search, window, |_, _, _: &InputEvent, _, cx| {
-                cx.notify()
-            }),
-        );
+        for search in [&explorer_search, &tool_search] {
+            subs.push(cx.subscribe_in(search, window, |_, _, _: &InputEvent, _, cx| cx.notify()));
+        }
         subs.push(cx.subscribe_in(
             &puml_input,
             window,
@@ -269,6 +274,7 @@ impl OpenPlant {
             shortcuts_open: false,
             editing: None,
             explorer_search,
+            tool_search,
             explorer_sorted: false,
             collapsed: HashSet::new(),
             closed_sections: HashSet::new(),

@@ -10,12 +10,12 @@ use gpui_kit::*;
 
 pub(crate) const STRIP: &[(&str, &str)] = &[
     ("ext", "Extensions"),
-    ("diagrams", "Diagrams"),
-    ("model", "Model"),
-    ("nav", "Navigate"),
-    ("share", "Share"),
-    ("puml", "PlantUML Script"),
-    ("ai", "AI Generate"),
+    ("diagrams", "Diagram thumbnails"),
+    ("model", "Relationships"),
+    ("nav", "Documentation"),
+    ("share", "Model validation"),
+    ("puml", "PlantUML script"),
+    ("ai", "Draw with AI"),
 ];
 
 impl OpenPlant {
