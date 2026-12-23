@@ -6,7 +6,7 @@ use crate::commands::*;
 use crate::model::*;
 use crate::theme::*;
 use gpui_kit::component::input::Input;
-use crate::ui::button;
+use crate::ui::{button, button_sm};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
@@ -163,6 +163,8 @@ impl OpenPlant {
             sprites: self.sprites(),
             editing: self.editing.as_ref().map(|e| match &e.target {
                 EditTarget::Shape(id) | EditTarget::Relation(id) => id.clone(),
+                // The class stays drawn while a member is typed below it.
+                EditTarget::NewMember(..) => String::new(),
             }),
         };
         let (pan, k) = (self.wb.pan, self.wb.zoom);
@@ -282,6 +284,10 @@ impl OpenPlant {
                     };
                     (xf.sx(s.x), xf.sy(top), (s.w * xf.k).max(150.0))
                 }
+                EditTarget::NewMember(id, _) => {
+                    let s = doc.shape(id)?;
+                    (xf.sx(s.x), xf.sy(s.y + s.h) + 4.0, (s.w * xf.k).max(220.0))
+                }
                 EditTarget::Relation(id) => {
                     let r = doc.relations.iter().find(|r| &r.id == id)?;
                     let route = relation_route(doc, r)?;
@@ -365,9 +371,137 @@ impl OpenPlant {
             }))
             .child(painter)
             .children(hint)
+            .children(self.shape_bar(cx))
+            .children(self.empty_start(cx))
             .children(editor)
             .children(self.render_error())
             .into_any_element()
+    }
+}
+
+/// Actions on the selected shape, and the way in on an empty canvas.
+impl OpenPlant {
+    fn shape_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let quiet = matches!(self.drag, Drag::None)
+            && self.wb.active_tool == "Select"
+            && self.editing.is_none()
+            && self.ctx_menu.is_none()
+            && self.wb.selected_relations.is_empty();
+        let [id] = self.wb.selected_shapes.as_slice() else {
+            return None;
+        };
+        let s = self.wb.doc().shape(id).filter(|_| quiet)?;
+        const H: f32 = 36.0;
+        // Clear of the connect arrows; under the shape when there is no room.
+        const GAP: f32 = 30.0;
+        let is_class = matches!(s.kind(), ShapeKind::Class | ShapeKind::Interface);
+        let width = if is_class { 340.0 } else { 160.0 };
+        let xf = self.xf();
+        let (cx0, cy0, cw, ch) = self.canvas_bounds.get();
+        let above = xf.sy(s.y) - cy0 - GAP - H;
+        let top = if above >= 4.0 {
+            above
+        } else {
+            (xf.sy(s.y + s.h) - cy0 + GAP).min(ch - H - 4.0)
+        };
+        let left = (xf.sx(s.x + s.w / 2.0) - cx0 - width / 2.0).clamp(4.0, (cw - width).max(4.0));
+        let fill = s.style.as_ref().and_then(|st| st.fill.clone());
+        let fill = fill.as_deref().unwrap_or(DEFAULT_FILL);
+        let swatch = self.swatch("bar-fill", fill, "Fill color", cx);
+        let member = |bar_id: &'static str, label: &'static str, method: bool| {
+            let id = id.clone();
+            button_sm(bar_id, label).on_click(cx.listener(move |this, _, w, cx| {
+                this.begin_edit(EditTarget::NewMember(id.clone(), method), w, cx);
+            }))
+        };
+        Some(
+            crate::ui::popup_panel()
+                .id("shape-bar")
+                .test_support()
+                .absolute()
+                .left(px(left))
+                .top(px(top))
+                .h(px(H))
+                .px(px(6.))
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(swatch)
+                .when(is_class, |d| {
+                    d.child(member("bar-attr", "+ Attribute", false))
+                        .child(member("bar-method", "+ Method", true))
+                })
+                .child(
+                    button_sm("bar-dup", "Duplicate")
+                        .on_click(cx.listener(|this, _, w, cx| this.run("edit.duplicate", w, cx))),
+                )
+                .child(
+                    button_sm("bar-del", "Delete")
+                        .on_click(cx.listener(|this, _, w, cx| this.run("edit.delete", w, cx))),
+                )
+                .into_any_element(),
+        )
+    }
+
+    fn empty_start(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        use crate::model::toolbox::*;
+        let doc = self.wb.doc();
+        if !doc.shapes.is_empty() || self.wb.active_tool != "Select" || self.ctx_menu.is_some() {
+            return None;
+        }
+        let tool = TOOL_GROUPS[tool_group_for(&doc.kind)].tools[0].label;
+        Some(
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    div()
+                        .id("empty-start")
+                        .test_support()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .gap_3()
+                        .text_color(c(0x3b4448))
+                        .child(
+                            div()
+                                .text_size(px(18.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child("This diagram is empty"),
+                        )
+                        .child("Drag an element here from the toolbox, or start with one of these.")
+                        .child(
+                            div()
+                                .flex()
+                                .gap_2()
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .child(button("start-add", format!("Add {tool}")).on_click(
+                                    cx.listener(move |this, _, w, cx| {
+                                        let (x, y, cw, ch) = this.canvas_bounds.get();
+                                        let (wx, wy) =
+                                            this.xf().world(x + cw / 2.0, y + ch / 2.0);
+                                        let (sw, sh) = default_size(shape_kind(tool));
+                                        let (x, y) = (wx - sw / 2.0, wy - sh / 2.0);
+                                        let id = this.wb.add_shape(tool, x, y, None);
+                                        this.begin_edit(EditTarget::Shape(id), w, cx);
+                                    }),
+                                ))
+                                .child(button("start-open", "Open a file").on_click(
+                                    cx.listener(|this, _, w, cx| this.run("file.open", w, cx)),
+                                ))
+                                .child(button("start-ai", "Draw with AI").on_click(
+                                    cx.listener(|this, _, w, cx| this.open_tab("ai", w, cx)),
+                                )),
+                        ),
+                )
+                .into_any_element(),
+        )
     }
 }
 

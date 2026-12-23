@@ -77,6 +77,8 @@ pub enum Drag {
 pub enum EditTarget {
     Shape(String),
     Relation(String),
+    /// A new attribute (or, when true, method) of a class.
+    NewMember(String, bool),
 }
 
 pub struct Editing {

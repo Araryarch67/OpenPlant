@@ -15,100 +15,102 @@ pub(crate) const PRESETS: &[u32] = &[
 ];
 
 impl OpenPlant {
+    /// Color button with its preset grid. `which` names the color it sets and
+    /// the popover, so the panel's and the canvas toolbar's stay apart.
+    pub(crate) fn swatch(
+        &self,
+        which: &'static str,
+        value: &str,
+        title: &'static str,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let col = parse_color(value).unwrap_or(0xffffff);
+        let open = self.color_pop == Some(which);
+        let pop = open.then(|| {
+            let mut grid = popup_panel()
+                .p(px(8.))
+                .w(px(196.))
+                .flex()
+                .flex_wrap()
+                .gap(px(6.));
+            for (i, p) in PRESETS.iter().enumerate() {
+                let p = *p;
+                grid = grid.child(
+                    div()
+                        .id(eid(format!("preset-{which}-{i}")))
+                        .test_support()
+                        .size(px(22.))
+                        .rounded(px(4.))
+                        .border_1()
+                        .border_color(if p == col { c(BLUE) } else { c(LINE) })
+                        .bg(c(p))
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let hexv = color_hex(p);
+                            this.wb.set_style(|s| match which {
+                                "fill" | "bar-fill" => s.fill = Some(hexv.clone()),
+                                "stroke" => s.stroke = Some(hexv.clone()),
+                                _ => s.text = Some(hexv.clone()),
+                            });
+                            this.color_pop = None;
+                            cx.notify();
+                        })),
+                );
+            }
+            div()
+                .absolute()
+                .top(px(28.))
+                .left_0()
+                .child(deferred(anchored().snap_to_window().child(grid)).with_priority(2))
+        });
+        div()
+            .relative()
+            .child(
+                div()
+                    .id(eid(format!("swatch-{which}")))
+                    .test_support()
+                    .w(px(34.))
+                    .h(px(24.))
+                    .p(px(3.))
+                    .rounded(px(6.))
+                    .border_1()
+                    .border_color(if open { c(BLUE) } else { c(LINE) })
+                    .bg(c(INPUTBG))
+                    .cursor_pointer()
+                    .child(div().size_full().rounded(px(3.)).bg(c(col)))
+                    .tooltip(move |w, cx| Tooltip::new(title).build(w, cx))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.color_pop = if this.color_pop == Some(which) {
+                            None
+                        } else {
+                            Some(which)
+                        };
+                        cx.notify();
+                    })),
+            )
+            .children(pop)
+    }
+
     pub(crate) fn styles_section(&self, s: &Shape, cx: &mut Context<Self>) -> AnyElement {
         let st = s.style.clone().unwrap_or_default();
         let inherited = s.style.is_none();
         let n_sel = self.wb.selected_shapes.len();
-        let swatch = |which: &'static str,
-                      value: &str,
-                      title: &'static str,
-                      this: &Self,
-                      cx: &mut Context<Self>| {
-            let col = parse_color(value).unwrap_or(0xffffff);
-            let open = this.color_pop == Some(which);
-            let pop = open.then(|| {
-                let mut grid = popup_panel()
-                    .p(px(8.))
-                    .w(px(196.))
-                    .flex()
-                    .flex_wrap()
-                    .gap(px(6.));
-                for (i, p) in PRESETS.iter().enumerate() {
-                    let p = *p;
-                    grid = grid.child(
-                        div()
-                            .id(eid(format!("preset-{which}-{i}")))
-                            .test_support()
-                            .size(px(22.))
-                            .rounded(px(4.))
-                            .border_1()
-                            .border_color(if p == col { c(BLUE) } else { c(LINE) })
-                            .bg(c(p))
-                            .cursor_pointer()
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                let hexv = color_hex(p);
-                                this.wb.set_style(|s| match which {
-                                    "fill" => s.fill = Some(hexv.clone()),
-                                    "stroke" => s.stroke = Some(hexv.clone()),
-                                    _ => s.text = Some(hexv.clone()),
-                                });
-                                this.color_pop = None;
-                                cx.notify();
-                            })),
-                    );
-                }
-                div()
-                    .absolute()
-                    .top(px(28.))
-                    .left_0()
-                    .child(deferred(anchored().snap_to_window().child(grid)).with_priority(2))
-            });
-            div()
-                .relative()
-                .child(
-                    div()
-                        .id(eid(format!("swatch-{which}")))
-                        .test_support()
-                        .w(px(34.))
-                        .h(px(24.))
-                        .p(px(3.))
-                        .rounded(px(6.))
-                        .border_1()
-                        .border_color(if open { c(BLUE) } else { c(LINE) })
-                        .bg(c(INPUTBG))
-                        .cursor_pointer()
-                        .child(div().size_full().rounded(px(3.)).bg(c(col)))
-                        .tooltip(move |w, cx| Tooltip::new(title).build(w, cx))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.color_pop = if this.color_pop == Some(which) {
-                                None
-                            } else {
-                                Some(which)
-                            };
-                            cx.notify();
-                        })),
-                )
-                .children(pop)
-        };
-        let fill_sw = swatch(
+        let fill_sw = self.swatch(
             "fill",
             st.fill.as_deref().unwrap_or(DEFAULT_FILL),
             "Fill color",
-            self,
             cx,
         );
-        let line_sw = swatch(
+        let line_sw = self.swatch(
             "stroke",
             st.stroke.as_deref().unwrap_or(DEFAULT_STROKE),
             "Line color",
-            self,
             cx,
         );
-        let text_sw = swatch(
+        let text_sw = self.swatch(
             "text",
             st.text.as_deref().unwrap_or(DEFAULT_TEXT),
             "Text color",
-            self,
             cx,
         );
         let font = st.font.clone().unwrap_or_else(|| DEFAULT_FONT.into());

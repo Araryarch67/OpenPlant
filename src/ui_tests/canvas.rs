@@ -379,3 +379,45 @@ fn edge_tool_previews_line_to_pointer(cx: &mut TestAppContext) {
     let (mx, my) = ui.read(|a| a.mouse);
     assert_eq!((px(mx), px(my)), (c2.x, c2.y));
 }
+
+#[gpui_kit::test]
+fn selected_shape_has_a_toolbar(cx: &mut TestAppContext) {
+    let mut ui = Ui::open(cx);
+    assert!(!ui.exists("shape-bar"));
+    let c1 = ui.at(200.0, 148.0);
+    ui.click_at(c1, MouseButton::Left, Default::default());
+    ui.click(id("bar-method"));
+    ui.type_text("pay");
+    ui.press("enter");
+    ui.click(id("bar-attr"));
+    ui.type_text("id");
+    ui.press("enter");
+    ui.click(id("bar-attr"));
+    ui.press("enter"); // nothing typed, nothing added
+    assert_eq!(
+        ui.shape("c1").members,
+        ["id", "pay()"],
+        "attributes stay above methods"
+    );
+    ui.click(id("swatch-bar-fill"));
+    ui.click(id("preset-bar-fill-4"));
+    assert_eq!(ui.shape("c1").style.unwrap().fill.as_deref(), Some("#dbeafe"));
+    ui.click(id("bar-del"));
+    assert_eq!(ui.doc(|d| d.shapes.len()), 1);
+    assert!(!ui.exists("shape-bar"));
+}
+
+#[gpui_kit::test]
+fn empty_canvas_offers_a_start(cx: &mut TestAppContext) {
+    let mut ui = Ui::open(cx);
+    assert!(!ui.exists("empty-start"));
+    ui.update(|a, _, cx| {
+        a.wb.add_diagram("Use Case");
+        cx.notify();
+    });
+    ui.click(id("start-ai"));
+    assert_eq!(ui.read(|a| a.wb.bottom_tab.clone()).as_deref(), Some("ai"));
+    ui.click(id("start-add"));
+    assert_eq!(ui.doc(|d| d.shapes[0].tool.clone()).as_deref(), Some("Actor"));
+    assert!(ui.exists("label-editor") && !ui.exists("empty-start"));
+}
